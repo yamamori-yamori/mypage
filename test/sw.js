@@ -6,15 +6,14 @@
  * file:// では登録されない（ページ側）
  */
 /* キャッシュ名を変えると activate で旧キャッシュを捨てる（SW ファイル更新時に上げる） */
-var CACHE = "novedit-shell-v2";
+var CACHE = "novedit-shell-v3";
 
 var SHELL = [
   "./novedit.html",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
-  "./icons/apple-touch-icon.png",
-  "./sw.js"
+  "./icons/apple-touch-icon.png"
 ];
 
 function toAbs(path) {
@@ -27,7 +26,7 @@ function isShellUrl(url) {
     if (u.origin !== self.location.origin) return false;
     var shell = SHELL.map(toAbs);
     if (shell.indexOf(u.href) >= 0) return true;
-    // start_url が /novedit/ や末尾スラッシュのとき navigation 用
+    // クエリ等が付いた novedit.html もシェル対象にする（/ や index.html のナビゲーションは isAppNavigate が担当）
     var html = toAbs("./novedit.html");
     if (u.pathname === new URL(html).pathname) return true;
     return false;
@@ -71,6 +70,18 @@ self.addEventListener("activate", function (event) {
   );
 });
 
+function isAppNavigate(url) {
+  try {
+    var u = typeof url === "string" ? new URL(url) : url;
+    if (u.origin !== self.location.origin) return false;
+    var htmlPath = new URL(toAbs("./novedit.html")).pathname;
+    var scopePath = new URL(self.registration.scope).pathname;
+    return u.pathname === htmlPath || u.pathname === scopePath || u.pathname === scopePath + "index.html";
+  } catch (e) {
+    return false;
+  }
+}
+
 self.addEventListener("fetch", function (event) {
   var req = event.request;
   if (req.method !== "GET") return;
@@ -83,25 +94,27 @@ self.addEventListener("fetch", function (event) {
   }
   if (url.origin !== self.location.origin) return;
 
-  // ナビゲーション（ホーム画面起動・アドレス入力）も network-first
-  var nav = req.mode === "navigate";
+  // ナビゲーションは本体（novedit.html / スコープ直下）のみ network-first。
+  // 同フォルダの仕様書・自己診断版で本体キャッシュを上書きしない（C-09）。
+  var nav = req.mode === "navigate" && isAppNavigate(url);
   if (!nav && !isShellUrl(url)) return;
 
-  event.respondWith(networkFirst(req, nav));
+  event.respondWith(networkFirst(req, nav, event));
 });
 
-function networkFirst(req, isNavigate) {
+function networkFirst(req, isNavigate, event) {
   return fetch(req)
     .then(function (res) {
       if (res && res.ok && (isNavigate || isShellUrl(req.url))) {
         var copy = res.clone();
-        caches.open(CACHE).then(function (cache) {
+        var p = caches.open(CACHE).then(function (cache) {
           // navigate は novedit.html としても保存（オフライン起動用）
           if (isNavigate) {
-            cache.put(toAbs("./novedit.html"), copy.clone()).catch(function () {});
+            return cache.put(toAbs("./novedit.html"), copy.clone()).catch(function () {});
           }
-          cache.put(req, copy).catch(function () {});
+          return cache.put(req, copy).catch(function () {});
         });
+        if (event && typeof event.waitUntil === "function") event.waitUntil(p);
       }
       return res;
     })
@@ -110,7 +123,7 @@ function networkFirst(req, isNavigate) {
         return cache.match(req).then(function (hit) {
           if (hit) return hit;
           if (isNavigate) return cache.match(toAbs("./novedit.html"));
-          return cache.match(toAbs("./novedit.html"));
+          return undefined;
         }).then(function (hit2) {
           if (hit2) return hit2;
           return new Response("novedit: offline and no cache", {
