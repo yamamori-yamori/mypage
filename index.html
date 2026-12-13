@@ -93,37 +93,72 @@
   }
   .lead { color: var(--muted); font-weight: 300; max-width: 36rem; font-size: 1.02rem; }
 
-  /* 商業名義の紹介帯：切替ではなく「関係の説明」 */
-  .identity {
+  /* 商業作品の直上：ゲームへの導線（名義カードの位置） */
+  .muse-feature {
     margin-top: 1.75rem;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0.85rem;
-  }
-  @media (max-width: 640px) { .identity { grid-template-columns: 1fr; } }
-  .id-card {
+    display: block;
     background: var(--card);
     border: 1px solid var(--line);
-    padding: 1.1rem 1.15rem;
+    color: inherit;
+    text-decoration: none;
+    overflow: hidden;
+    transition: 0.2s;
   }
-  .id-card.primary { border-color: #d6c4b0; }
-  .id-card .label {
-    font-size: 0.68rem; letter-spacing: 0.14em; color: var(--muted);
-    margin-bottom: 0.35rem;
+  .muse-feature:hover {
+    transform: translateY(-3px);
+    border-color: #d6c4b0;
+    box-shadow: 0 12px 28px rgba(28,25,23,0.06);
   }
-  .id-card h2 {
+  .muse-feature:focus-visible {
+    outline: 3px solid #c97c5f;
+    outline-offset: 3px;
+  }
+  .muse-feature img {
+    display: block;
+    width: min(100%, 26rem);
+    height: auto;
+    margin: 0.9rem auto 0;
+  }
+  .muse-feature-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.15rem 0.85rem;
+    padding: 0.85rem 1.05rem 0.95rem;
+  }
+  .muse-feature-body .muse-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 0.55rem;
+  }
+  .muse-feature-body .muse-new {
+    color: #dc2626;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+  }
+  .muse-feature-body strong {
     font-family: "Shippori Mincho", serif;
-    font-size: 1.15rem; font-weight: 600; margin-bottom: 0.35rem;
+    font-size: 1.15rem;
+    font-weight: 600;
+    line-height: 1.4;
   }
-  .id-card p { font-size: 0.84rem; color: var(--muted); line-height: 1.65; }
-  .id-card .tag {
-    display: inline-block; margin-top: 0.65rem;
-    font-size: 0.7rem; padding: 0.2rem 0.55rem;
-    border-radius: 999px; border: 1px solid var(--line); color: var(--muted);
+  .muse-feature-body .desc,
+  .muse-feature-body .note {
+    grid-column: 1;
+    font-size: 0.84rem;
+    color: var(--muted);
+    line-height: 1.65;
   }
-  .id-card.primary .tag {
-    border-color: #e7cfc0; color: var(--accent); background: #fff8f3;
+  .muse-feature-body .muse-feature-go {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    color: var(--muted);
+    font-size: 0.85rem;
   }
+  .muse-feature:hover .muse-feature-go { color: var(--accent); }
 
   main { max-width: 880px; margin: 0 auto; padding: 0 1.5rem 4.5rem; display: grid; gap: 3.25rem; }
   section > h2 {
@@ -681,20 +716,23 @@
     一般向けWeb小説・創作ツールは「やまもりやもり」、R18（マンガ原作など）は「ろりたけんじ」名義となっています。
   </p>
 
-  <div class="identity">
-    <div class="id-card primary">
-      <div class="label">WEB · TOOLS · THIS REPO</div>
-      <h2>やまもりやもり</h2>
-      <p>一般向けWeb小説・note・自作アプリ（novedit／縦view／novdiff／マンガエディタ／オーディオブック）。この GitHub Pages のリポジトリ名義。</p>
-      <span class="tag">一般向けWeb小説 / ツール</span>
-    </div>
-    <div class="id-card primary">
-      <div class="label">COMMERCIAL · BETTER KNOWN</div>
-      <h2>ろりたけんじ</h2>
-      <p>R18作家の名義。ヤンマガWeb・Amazon など、単行本・コミカライズはこちらが中心。</p>
-      <span class="tag">マンガ原作 / R18小説</span>
-    </div>
-  </div>
+  <a class="muse-feature"
+     href="https://muse-dungeon.yamamoriyamori.workers.dev/join"
+     target="_blank" rel="noopener noreferrer">
+    <img src="./fushigi-muse_s.jpeg"
+         alt="夜の洞窟入口に立つ子供と宝箱"
+         width="1248" height="832"
+         decoding="async" />
+    <span class="muse-feature-body">
+      <span class="muse-title">
+        <span class="muse-new">新作ゲーム</span>
+        <strong>不思議なミューズのダンジョン</strong>
+      </span>
+      <span class="desc">あなたのMuseが冒険に出る、放置系ダンジョン攻略ゲーム</span>
+      <span class="note">プレイにはMeta社Museのアカウントが必要です</span>
+      <span class="muse-feature-go" aria-hidden="true">→</span>
+    </span>
+  </a>
 </section>
 
 <main>
@@ -777,7 +815,7 @@
           <div>
             <h3>⬅️を参照しながら➡️で書くエディタ novedit</h3>
             <p>左に置いた資料を参照しながら右で執筆できる高速エディタ。ブラウザ上で動作・自動保存・テキスト整形機能つき・完全ローカル／無料。</p>
-            <p class="app-update">ルビに対応しました。最新はver.1.5.3</p>
+            <p class="app-update">ルビに対応しました。最新はver.1.5.4</p>
           </div>
           <div class="app-actions">
             <a class="btn" href="./novedit/novedit.html"

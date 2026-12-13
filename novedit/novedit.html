@@ -253,8 +253,7 @@
      （常設タブは × を持たないので 1 タップ）。詳細は構築仕様書 5.3.2B。 */
   @media (hover: none) { .tab .x { visibility: visible; } }
   .tab .x:hover { background: #b0bec5; color: #fff; }
-  /* 常設タブは役割ごとに色を分ける。「初期」＝動かない基準（グレー）／
-     「変更」＝いま何が変わっているか（橙）。資料タブとも見分けられるようにする。 */
+  /* 常設タブ「初期」＝動かない基準（グレー）。資料タブとも見分けられるようにする。 */
   .tab.sys { padding-right: 12px; }
   .tab.sys .pin { font-size: 9px; flex-shrink: 0; }
 
@@ -491,7 +490,9 @@
      色は付けずにペインの地の色で覆う。min-height: inherit は 0.5px の隙間から
      縞が細い罫線になって覗くのを防ぐため（§28 と同じ）。 */
   .drow.k-add .dcell:empty,
-  .drow.k-del .dcell:empty {
+  .drow.k-del .dcell:empty,
+  .drow.k-add.all-empty > .dcell,
+  .drow.k-del.all-empty > .dcell {
     background: var(--dcell-bg, #fff);
     min-height: inherit;
   }
@@ -734,7 +735,7 @@
 
 <div id="toolbar">
   <span class="app-title"><span class="app-name">novedit</span></span>
-  <span class="app-meta">ver.1.5.3　<a href="https://yamamori-yamori.github.io/mypage/" target="_blank" rel="noopener noreferrer">by やまもりやもり</a></span>
+  <span class="app-meta">ver.1.5.4　<a href="https://yamamori-yamori.github.io/mypage/" target="_blank" rel="noopener noreferrer">by やまもりやもり</a></span>
 
   <!-- 自動保存の状態。空いている中央に出したままにする（5.8） -->
   <span id="autosave-note" aria-live="polite"></span>
@@ -1003,7 +1004,7 @@
   const LS_DRAFT = "novedit.draft.v1";
   const LS_SETTINGS = "novedit.settings.v1";
   const LS_TAB = "novedit.tabId";
-  const ZWSP = "​";
+  const ZWSP = "\u200B";
   /* タブ識別子。sessionStorage＝タブ単位（閉じたら消える）。localStorage 下書きは1本のまま、
      他タブが上書きしたら storage で検知してこのタブの自動保存だけ止める（キー増殖なし）。 */
   const draftTabId = (() => {
@@ -1027,6 +1028,7 @@
     refHitsSrc: null,            // refHits を計算した元テキスト（取り違え検知用）→ 5.4D
     edHits: [], edIdx: -1,
     edHitsSrc: null,             // edHits を計算した元テキスト（取り違え検知用）→ 5.4D
+    edHitsQuery: null,           // edHits を計算した検索語（デバウンス中断後の取り違え検知・C-15）
     edHeads: [], edHeadSrc: null,
     dirty: false, fileName: "無題.txt", ratio: 0.5, caret: 0,
     /* ★fileSaved：いまの本文を【ブラウザの外へ書き出した】かどうか（5.22D）。
@@ -1109,8 +1111,8 @@
     if (docCache === null) docCache = docHead + ta().value;
     return docCache;
   }
-  /** 全文の長さ。つなぎ直さずに済ませたいときはこちら */
-  const docLen = () => docHead.length + ta().value.length;
+  /** 全文の長さ。つなぎ直さずに済ませたいときはこちら（setDocTextQuiet 中は docCache が正本） */
+  const docLen = () => docCache !== null ? docCache.length : (docHead.length + ta().value.length);
   function docInvalidate() { docCache = null; }
   /** 全文座標のキャレット位置 */
   const docSelStart = () => docHead.length + ta().selectionStart;
@@ -1118,9 +1120,13 @@
 
   /** 全文を丸ごと差し替える（読み込み・Undo・整形など）。窓は先頭に戻す */
   function setDocText(v) {
+    v = String(v == null ? "" : v).replace(/\r\n?/g, "\n");
+    clearTimeout(winFixTimer); winFixTimer = null;
+    clearTimeout(headIdleTimer); headIdleTimer = null;
     docHead = "";
     docCache = v;
     headTop = 0;
+    headTopStale = false;
     ta().value = v;
     applyMirrorTop();
     winHush();
@@ -1128,10 +1134,10 @@
   function winHush(ms) { winQuietUntil = nowMs() + (ms == null ? 500 : ms); }
   const nowMs = () => (window.performance && performance.now) ? performance.now() : Date.now();
 
-  /** 全文座標で選択を設定する。窓の外なら先に窓を張り直す */
+  /** 全文座標で選択を設定する。窓の外なら先に控えを取って窓を張り直す（C-21） */
   function setDocSel(s, e, dir) {
     if (e == null) e = s;
-    if (s < docHead.length) rebaseWindow(s - WIN_KEEP_TGT);
+    if (s < docHead.length) { pushWinUndo(); rebaseWindow(s - WIN_KEEP_TGT); }
     const b = docHead.length;
     const t = ta();
     const a = Math.max(0, s - b), z = Math.max(0, e - b);
@@ -1150,6 +1156,7 @@
    *  ★ここで ta().value に代入するのでブラウザ標準の Undo 履歴は切れる。
    *    切れるぶんは自前 Undo（pushWinUndo）が受け持つ。 */
   function rebaseWindow(want) {
+    if (headTopStale) { invalidateMirrorStyle(); syncMirrorStyle(); syncMirrorText(); refreshHeadTop(); }
     const full = docText();
     want = Math.max(0, Math.min(want, full.length));
     /* ★不変条件：いま画面に映っているものを窓の外へ落とさない（5.19C）。
@@ -1177,6 +1184,7 @@
     docCache = full;
     t.value = full.slice(want);
     headTop = want > 0 ? measureHeadTop() : 0;
+    headTopStale = false;
     applyMirrorTop();
     const b = docHead.length;
     try { t.setSelectionRange(Math.max(0, s - b), Math.max(0, e - b), dir === "none" ? undefined : dir); }
@@ -1265,7 +1273,15 @@
     try {
       syncMirrorStyle();
       syncMirrorText();
-      const h = $("mirror").scrollHeight - ta().scrollHeight;
+      const t = ta();
+      /* ★窓内テキストが clientHeight 未満だと t.scrollHeight が clientHeight にクランプされ
+         headTop が過小計算になる（C-41）。そのときだけ docHead の実高さをミラー矩形差で測る。 */
+      if (docHead.length > 0 && t.scrollHeight <= t.clientHeight + 1) {
+        const r0 = rectForOffset(0), r1 = rectForOffset(docHead.length);
+        const dh = r1.top - r0.top;
+        if (isFinite(dh) && dh > 0) return Math.round(dh);
+      }
+      const h = $("mirror").scrollHeight - t.scrollHeight;
       return h > 0 ? h : 0;
     } catch (_) { return 0; }
   }
@@ -1278,7 +1294,7 @@
   function pushWinUndo() {
     const text = docText();
     const last = undoMarks[undoMarks.length - 1];
-    if (last && last.winSnap && last.text === text) return;   // 同じ本文を二重に積まない
+    if (last && last.text === text) return;   // 同じ本文を二重に積まない（C-37）
     markUndo({
       text: text,
       name: state.fileName, handle: state.fileHandle,
@@ -1299,7 +1315,7 @@
    *    キャレットが見えていないなら詰める必要がそもそも無い。 */
   function caretOnScreen() {
     try {
-      syncMirrorStyle(); syncMirrorText();
+      syncMirrorStyle(); syncMirrorText(); syncEditLayersScroll();
       const y = toContent(rectForOffset(docSelStart())).top;
       const t = ta();
       return y >= t.scrollTop - 40 && y <= t.scrollTop + t.clientHeight + 40;
@@ -1435,8 +1451,7 @@
     const s = raw.replace(/^[ 　\t]+/, "");
     if (!s) return 0;
     for (const t of c.toks) if (s.startsWith(t.tok)) return t.lv;
-    const st = s.replace(/[ 　\t]+$/, "");
-    for (const k of BUILTIN_ORDER) if (c.builtin[k] && BUILTIN[k].re.test(st)) return BUILTIN[k].lv;
+    for (const k of BUILTIN_ORDER) if (c.builtin[k] && BUILTIN[k].re.test(s)) return BUILTIN[k].lv;
     return 0;
   }
 
@@ -1564,7 +1579,8 @@
           if (nl >= 0 && nl < j) break;
           if (j === s + olen) { eSearch = j + 1; continue; }
           const end = j + clen;
-          if (overlaps(s, end)) { eSearch = j + 1; continue; }
+          /* ★s 固定で end は単調増加するため、一度重なれば以降の j も必ず重なる（C-26） */
+          if (overlaps(s, end)) break;
           found = j;
           break;
         }
@@ -1577,7 +1593,6 @@
     }
 
     /* なろう／カクヨム：｜親《ルビ》／直前の漢字連続《ルビ》。親が取れない《》は無視 */
-    function isRubyPipe(ch) { return ch === "|" || ch === "｜"; }
     function isRubyKanji(ch) {
       const c = ch.charCodeAt(0);
       return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) ||
@@ -1617,9 +1632,11 @@
         const lineStart = lines[lineIndexFrom(lines, s)];   /* ★行頭まで 1 文字ずつ戻らない（S-7） */
         advancePipe(s);
         let start = -1, base0 = s;
-        /* ★同じ行に ｜ があるときだけ親にする。親が空（｜ の直後が 《）なら
-           start は -1 のままで、下の漢字ルールへ落ちる——旧実装の break と同じ。 */
-        if (lastPipe >= lineStart && lastPipe + 1 < s) { start = lastPipe; base0 = lastPipe + 1; }
+        /* ★同じ行に ｜ があり、かつ確定済み区間と重ならないときだけ親にする（C-08）。
+           前のルビ確定済みの ｜ や確定済み強調内の ｜ を再採用して漢字ルビを落とさない。 */
+        if (lastPipe >= lineStart && lastPipe + 1 < s && !overlaps(lastPipe, end)) {
+          start = lastPipe; base0 = lastPipe + 1;
+        }
         if (start < 0) {
           /* ★こちらは漢字の連なりぶんしか戻らないので、行の長さには比例しない */
           /* ★｜ が 《 の直前にあった（親が空）ときもここへ来るが、text[s-1] が ｜ で
@@ -1635,6 +1652,7 @@
           line: lineIndexFrom(lines, start), lv: 3, kind: "purple", ruby: true
         });
         mark(start, end);
+        lastPipe = -1;
         i = end;
       }
     }
@@ -1765,17 +1783,32 @@
     const root = $("ref-inner").querySelector(".rtext") || $("ref-inner");
     const txt = root.textContent || "";
     if (!txt.length) return null;
+    const rectAt = pos => {
+      const p = nodeAtOffset(root, pos);
+      if (!p || !p.node || p.node.nodeType !== 3) return null;
+      const len = p.node.nodeValue.length;
+      if (!len) return null;
+      const i = Math.max(0, Math.min(p.off, len - 1));
+      const r = document.createRange();
+      r.setStart(p.node, i);
+      r.setEnd(p.node, Math.min(i + 1, len));
+      const rc = r.getClientRects();
+      return rc.length ? rc[0] : null;
+    };
     const safe = Math.max(0, Math.min(off, txt.length - 1));
-    const p = nodeAtOffset(root, safe);
-    if (!p || !p.node || p.node.nodeType !== 3) return null;
-    const len = p.node.nodeValue.length;
-    const i = Math.max(0, Math.min(p.off, Math.max(0, len - 1)));
-    const r = document.createRange();
-    r.setStart(p.node, i);
-    r.setEnd(p.node, Math.min(i + 1, len));
-    const rc = r.getClientRects();
-    if (!rc.length) return null;
-    const top = rc[0].top - rb.getBoundingClientRect().top + rb.scrollTop;
+    let q = rectAt(safe);
+    /* ★非表示のルビ記号（｜ / 《 / 》：display:none）に当たると getClientRects() が空になる。
+       そのまま null を返すと左ペインが先頭へ飛ぶため、同一行内の前後可視文字から行 y を取る（C-36）。 */
+    if (!q) {
+      let lineStart = txt.lastIndexOf("\n", safe - 1) + 1;
+      let lineEnd = txt.indexOf("\n", safe);
+      if (lineEnd < 0) lineEnd = txt.length - 1;
+      else if (lineEnd > lineStart) lineEnd--;
+      for (let pos = safe + 1; pos <= lineEnd && !q; pos++) q = rectAt(pos);
+      for (let pos = safe - 1; pos >= lineStart && !q; pos--) q = rectAt(pos);
+    }
+    if (!q) return null;
+    const top = q.top - rb.getBoundingClientRect().top + rb.scrollTop;
     return Math.max(0, Math.round(top));
   }
   function offsetFromPoint(x, y) {
@@ -1785,8 +1818,17 @@
     const rectOf = i => { r.setStart(node, i); r.setEnd(node, i + 1); const rs = r.getClientRects(); return rs.length ? rs[rs.length - 1] : null; };
     let lo = 0, hi = len - 1, best = 0;
     while (lo <= hi) {
-      const mid = (lo + hi) >> 1, rc = rectOf(mid);
-      if (!rc) { lo = mid + 1; continue; }
+      let mid = (lo + hi) >> 1, rc = rectOf(mid);
+      /* ★!rc 時に一方向へ lo = mid + 1 すると正解を飛び越えるため、範囲内で近傍可視文字を探す（C-46） */
+      if (!rc) {
+        let found = -1;
+        for (let step = 1; mid + step <= hi || mid - step >= lo; step++) {
+          if (mid + step <= hi) { rc = rectOf(mid + step); if (rc) { found = mid + step; break; } }
+          if (mid - step >= lo) { rc = rectOf(mid - step); if (rc) { found = mid - step; break; } }
+        }
+        if (found < 0) break;
+        mid = found;
+      }
       if (y >= rc.bottom)     { lo = mid + 1; best = mid + 1; }
       else if (y < rc.top)    { hi = mid - 1; }
       else if (x >= rc.right) { lo = mid + 1; best = mid + 1; }
@@ -1822,19 +1864,22 @@
      ======================================================= */
   /* 行・桁表示用。slice(0,caret)+split("\n") は文末編集で毎回 10万字を割るので禁止。
      オフセットから前回位置へ歩いて更新する（遠いジャンプだけ全走査）。 */
-  let caretPosOff = 0, caretPosLine = 1, caretPosCol = 1;
+  let caretPosOff = 0, caretPosLine = 1, caretPosCol = 1, caretPosText = null;
   function resetCaretPosCache() {
-    caretPosOff = 0; caretPosLine = 1; caretPosCol = 1;
+    caretPosOff = 0; caretPosLine = 1; caretPosCol = 1; caretPosText = null;
   }
   function paintCaretPos(off, v) {
     const text = v != null ? v : docText();
     const n = text.length;
     off = Math.max(0, Math.min(off | 0, n));
+    if (caretPosText !== text) {
+      caretPosOff = 0; caretPosLine = 1; caretPosCol = 1; caretPosText = text;
+    }
     if (off === caretPosOff) {
       $("edit-caretpos").textContent = caretPosLine + "行 " + caretPosCol + "桁";
       return;
     }
-    let ok = caretPosOff >= 0 && caretPosLine >= 1 && caretPosCol >= 1;
+    let ok = caretPosOff >= 0 && caretPosLine >= 1 && caretPosCol >= 1 && caretPosOff <= n;
     /* 近い移動は差分だけ。遠い・不明は off まで一回走査（split しない）。 */
     if (ok && off > caretPosOff && off - caretPosOff < 4096) {
       for (let i = caretPosOff; i < off; i++) {
@@ -1876,6 +1921,7 @@
     const needGeom = !!forceGeom || !focused;
     const g = $("ghost-caret");
     if (needGeom) {
+      syncMirrorStyle(); syncMirrorText(); syncEditLayersScroll();
       const rc = rectForOffset(state.caret), p = toContent(rc);
       g.style.left = p.left + "px"; g.style.top = p.top + "px"; g.style.height = rc.height + "px";
       g.classList.toggle("show", !focused);
@@ -1887,11 +1933,10 @@
     updateRubyBtn();
   }
   function showDropCaret(off) {
-    const rc = rectForOffset(off), p = toContent(rc), d = $("drop-caret");
     /* ★diff 表示では showDiffDropCaret() が transform を "none" にする。
-       通常モードへ戻った直後は次の scroll まで誰も戻さないので、ここで必ず当て直す。
-       （#drop-caret は syncEditLayersScroll() が textarea の scroll ぶん平行移動させている） */
-    syncEditLayersScroll();
+       測る【前】に syncMirrorStyle/Text と syncEditLayersScroll() を当て直す（C-22）。 */
+    syncMirrorStyle(); syncMirrorText(); syncEditLayersScroll();
+    const rc = rectForOffset(off), p = toContent(rc), d = $("drop-caret");
     d.style.left = p.left + "px"; d.style.top = p.top + "px"; d.style.height = rc.height + "px";
     d.classList.add("show");
   }
@@ -1922,7 +1967,8 @@
         const fs = Math.round(+s.fontSize);
         $("opt-font").value = Math.max(10, Math.min(28, fs || 15));
       }
-      if (s.widthChars) state.widthPref = clampWidth(+s.widthChars);
+      const wc = +s.widthChars;
+      if (isFinite(wc) && wc > 0) state.widthPref = clampWidth(wc);
       if (typeof s.ratio === "number") {
         let r = clampRatio(s.ratio);
         // rev40 以前の半幅ズレや round 片寄りで 0.5 近傍に残った値は 1:1 に戻す
@@ -1986,8 +2032,8 @@
   }
 
   /* ---- 文字サイズ・表示幅の変更時のスクロール比例補正（5.1B / 12章 #10）----
-     ★スクローラは #ref-body / #edit-body。ta() で書くと右ペインの補正が黙って
-       何もしなくなる（textarea は overflow:hidden なので scrollTop が常に 0）。 */
+     ★左スクローラは #ref-body、右スクローラは rScroll()（#edit-area）。
+       右は前方ウィンドウの headTop を含むため rScrollTopDoc() で全文基準に変換して復元する。 */
   let lastFs = 0;                       // 直前に適用した文字サイズ（B-2 の代用比に使う）
 
   /** 右ペイン補正の申し送り（applyPendingRightFix で消費）。★TDZ 事故を避けるため前で宣言。 */
@@ -2039,12 +2085,22 @@
     $("ref-inner").style.maxWidth = px + "px";
     $("edit-diff-inner").style.fontSize = fs + "px";
     $("edit-diff-inner").style.maxWidth = px + "px";
+    if (state.diffMode) {
+      /* ★diff 中は左右ペインの狭い方に揃え、.cv の CIS と開いている黄枠 fontSize も追従させる（C-39） */
+      syncDiffWrap();
+      const le = $("diff-line-ed");
+      if (le && le.classList.contains("show")) le.style.fontSize = fs + "px";
+    }
     ta().style.fontSize = fs + "px";
     ta().style.maxWidth = px + "px";
+    /* ★L2021 の caretAtBodyTop() が syncMirrorStyle() で mirrorStyleDirty=false に戻しているため、
+       ta() の fontSize / maxWidth 変更後に必ず無効化し直す（U-01）。
+       忘れると kickOverlay の refreshHeadTop / buildHeadLayer / buildHitLayer が旧字級のまま測り帯がズレる。 */
+    invalidateMirrorStyle();
     /* スタイル適用直後に1回レイアウトを確定させる（この後の scrollHeight 実測と
        左MM描画が古い高さのまま走るのを防ぐ）。 */
     void $("ref-inner").offsetHeight;
-    if (state.diffMode) requestAnimationFrame(equalizeDiffRows);
+    if (state.diffMode) requestAnimationFrame(() => { equalizeDiffRows(); copyDiffScroll(false); });
     void rb.scrollHeight;
     /* ---- 新しい scrollHeight を測って比例補正する（5.1B）----
        左は同期で測れる。右は autoGrow() が height を確定させるまで測れないので
@@ -2143,18 +2199,21 @@
    *    14,485文字でも94範囲の帯を毎キー再構築していた。IME確定も同じ予約へまとめる。
    *    ここでは本文長を読む必要もない。本文表示とキャレットはブラウザが即時更新し、
    *    設定・読込の強制描画はrefreshOverlay()の別経路を保つ。 */
-  function scheduleHeadRepaint(ev) {
+  function scheduleHeadRepaint() {
     clearTimeout(headIdleTimer);
     headIdleTimer = setTimeout(() => {
       headIdleTimer = null;
       if (composing) return;
+      if (typeof overlayFullTimer !== "undefined" && overlayFullTimer) {
+        clearTimeout(overlayFullTimer);
+        overlayFullTimer = null;
+      }
       overlayForceHeavy = true;
       overlayWantFull = true;
       kickOverlay();
     }, 180);
   }
   let overlayFullTimer = null;
-  let leftMmFollowTimer = null;
   /** 長文ほど見出し／MM の full を遅らせる（確定直後の数秒停止を避ける） */
   function overlayFullDelayMs() {
     const n = docLen();
@@ -2187,6 +2246,8 @@
     } else {
       clearTimeout(overlayFullTimer);
       overlayFullTimer = null;
+      clearTimeout(headIdleTimer);
+      headIdleTimer = null;
       overlayWantFull = true;
       overlayWantGrow = true;
       kickOverlay();
@@ -2211,9 +2272,7 @@
       overlayWantFull = false;
       overlayWantGrow = false;
       if (doGrow) autoGrow();
-      /* ★位置を復元する【前】に頭の高さを測り直す。順序を逆にすると
-         古い原点のまま当ててしまい、字級変更で表示が飛ぶ（5.19F）。 */
-      if (headTopStale) { syncMirrorStyle(); syncMirrorText(); refreshHeadTop(); }
+      if (headTopStale) { invalidateMirrorStyle(); syncMirrorStyle(); syncMirrorText(); refreshHeadTop(); }
       const hadPendingRightFix = !!pendingRightFix;
       applyPendingRightFix();        // autoGrow で高さが確定した【直後に】測って当てる
       /* 長文を書き続けているあいだは full でも見出し帯・右MM・ミラー全文を毎回やらない。
@@ -2239,6 +2298,7 @@
           if ($("ed-q").value) {
             syncMirrorStyle();
             syncMirrorText();
+            syncEditLayersScroll();
             buildHitLayer();
           }
           updateCaret(false);
@@ -2291,14 +2351,17 @@
    *  値を預かって refreshOverlay() の rAF がここを呼ぶ。
    *  ★優先: 変更前に取った上端文字オフセットへ戻す（折り返し変化に強い）。
    *  取れなかったときだけ旧来の scrollHeight 比。 */
+  let rightFixGen = 0;
   function applyPendingRightFix() {
     const p = pendingRightFix; pendingRightFix = null;
     if (!p) return;
+    const gen = ++rightFixGen;
     const eb = rScroll();
-    const placeOff = off => {
+    const placeOff = (off, repaintLayers) => {
       invalidateMirrorStyle();
       syncMirrorStyle();
       syncMirrorText();
+      if (docHead.length) refreshHeadTop();
       syncEditLayersScroll();
       const top = toContent(rectForOffset(off)).top;
       const sc = rScroll();
@@ -2306,18 +2369,27 @@
       const want = Math.max(0, Math.min(max, Math.round(top) - 4));
       sc.scrollTop = want;
       syncEditLayersScroll();
+      if (repaintLayers) {
+        buildHeadLayer();
+        buildHitLayer();
+        updateCaret(document.activeElement !== ta());
+        drawMinimap("right");
+      }
       return want;
     };
     if (typeof p.topOff === "number" && p.topOff >= 0 && docLen() > 0) {
-      const want = placeOff(p.topOff);
+      const want = placeOff(p.topOff, false);
       /* 代入が古いレイアウトの最大値でクランプされることがある → 次フレームで再測して当てる */
       if (Math.abs(eb.scrollTop - want) > 2) {
-        requestAnimationFrame(() => { placeOff(p.topOff); });
+        requestAnimationFrame(() => { if (gen === rightFixGen) placeOff(p.topOff, true); });
       } else {
-        /* 折り返し確定が 1 フレーム遅れる環境向けに、比が合っていても一度だけ再確認 */
+        /* 折り返し確定が 1 フレーム遅れる環境向けに、比が合っていても一度だけ再確認＋帯を再整合（U-01） */
         requestAnimationFrame(() => {
-          const w2 = placeOff(p.topOff);
-          if (Math.abs(eb.scrollTop - w2) > 2) requestAnimationFrame(() => placeOff(p.topOff));
+          if (gen !== rightFixGen) return;
+          const w2 = placeOff(p.topOff, true);
+          if (Math.abs(eb.scrollTop - w2) > 2) {
+            requestAnimationFrame(() => { if (gen === rightFixGen) placeOff(p.topOff, true); });
+          }
         });
       }
       return;
@@ -2326,7 +2398,8 @@
     if (!isFinite(rr) || rr <= 0 || Math.abs(rr - 1) <= 0.001) return;
     const want = Math.round(p.top * rr);
     eb.scrollTop = want;
-    if (Math.abs(eb.scrollTop - want) > 2) requestAnimationFrame(() => { eb.scrollTop = want; });
+    syncEditLayersScroll();
+    if (Math.abs(eb.scrollTop - want) > 2) requestAnimationFrame(() => { if (gen === rightFixGen) { eb.scrollTop = want; syncEditLayersScroll(); } });
   }
   function buildHeadLayer() {
     const layer = $("hd-layer");
@@ -2373,19 +2446,23 @@
     return out;
   }
 
-  /** 両側に1回だけ現れる共通行のうち、A の中央に近いものをアンカーにする */
+  /** 両側に1回だけ現れる共通行のうち、A の中央に近いものをアンカーにする（O(N+M)・C-27） */
   function findAnchor(A, B) {
-    const ca = new Map(), cb = new Map();
+    const ca = new Map(), bi = new Map();
     for (const s of A) ca.set(s, (ca.get(s) || 0) + 1);
-    for (const s of B) cb.set(s, (cb.get(s) || 0) + 1);
+    for (let j = 0; j < B.length; j++) {
+      const s = B[j];
+      bi.set(s, bi.has(s) ? -1 : j);
+    }
     const mid = A.length >> 1;
     let best = null, bestD = Infinity;
     for (let i = 0; i < A.length; i++) {
       const s = A[i];
       if (!s.trim()) continue;
-      if (ca.get(s) !== 1 || cb.get(s) !== 1) continue;
+      const bj = bi.get(s);
+      if (bj == null || bj < 0 || ca.get(s) !== 1) continue;
       const d = Math.abs(i - mid);
-      if (d < bestD) { bestD = d; best = [i, B.indexOf(s)]; }
+      if (d < bestD) { bestD = d; best = [i, bj]; }
     }
     return best;
   }
@@ -2438,7 +2515,8 @@
            a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
     const out = [];
     for (let i = 0; i < pre; i++) out.push({ t: 0, s: a[i] });
-    out.push(...middleDiff(a.slice(pre, a.length - suf), b.slice(pre, b.length - suf)));
+    const mid = middleDiff(a.slice(pre, a.length - suf), b.slice(pre, b.length - suf));
+    for (let i = 0; i < mid.length; i++) out.push(mid[i]);
     for (let i = a.length - suf; i < a.length; i++) out.push({ t: 0, s: a[i] });
     return out;
   }
@@ -2504,8 +2582,18 @@
     let p = 0;
     const lim = Math.min(d.length, a.length);
     while (p < lim && d[p] === a[p]) p++;
+    /* ★上位サロゲート直後で切ると絵文字・拡張漢字が壊れる（C-46） */
+    if (p > 0) {
+      const hi = d.charCodeAt(p - 1);
+      if (hi >= 0xD800 && hi <= 0xDBFF) p--;
+    }
     let s = 0;
     while (s < d.length - p && s < a.length - p && d[d.length - 1 - s] === a[a.length - 1 - s]) s++;
+    /* ★接尾先頭が下位サロゲートなら 1 単位戻してペアを守る（C-46） */
+    if (s > 0) {
+      const lo = d.charCodeAt(d.length - s);
+      if (lo >= 0xDC00 && lo <= 0xDFFF) s--;
+    }
     return { p: p, s: s };
   }
   /** 文字 2-gram の Dice 係数（0〜1）。
@@ -2553,14 +2641,17 @@
     const md = d.slice(p, d.length - s), ma = a.slice(p, a.length - s);
     const wrap = t => (t ? '<span class="ci">' + esc(t) + "</span>" : "");
     if (!md.length && !ma.length) return { d: esc(d), a: esc(a) };
-    if (md.length > CHAR_DP_MAX || ma.length > CHAR_DP_MAX) {
+    /* ★コードポイント単位で文字 LCS を行う（サロゲートペアを <span> で分断しない・C-46） */
+    const dCh = Array.from(md), aCh = Array.from(ma);
+    const n = dCh.length, m = aCh.length;
+    if (n > CHAR_DP_MAX || m > CHAR_DP_MAX) {
       return { d: esc(pre) + wrap(md) + esc(dSuf), a: esc(pre) + wrap(ma) + esc(aSuf) };
     }
-    const n = md.length, m = ma.length, w = m + 1;
+    const w = m + 1;
     const dp = new Uint16Array((n + 1) * w);
     for (let x = n - 1; x >= 0; x--) {
       for (let y = m - 1; y >= 0; y--) {
-        dp[x * w + y] = md.charCodeAt(x) === ma.charCodeAt(y)
+        dp[x * w + y] = dCh[x] === aCh[y]
           ? dp[(x + 1) * w + (y + 1)] + 1
           : Math.max(dp[(x + 1) * w + y], dp[x * w + (y + 1)]);
       }
@@ -2573,19 +2664,19 @@
     };
     let x = 0, y = 0;
     while (x < n && y < m) {
-      if (md.charCodeAt(x) === ma.charCodeAt(y)) {
+      if (dCh[x] === aCh[y]) {
         flushDiff();
-        sameBuf += md[x];
+        sameBuf += dCh[x];
         x++; y++;
       } else {
         flushSame();
-        if (dp[(x + 1) * w + y] >= dp[x * w + (y + 1)]) dBuf += md[x++];
-        else aBuf += ma[y++];
+        if (dp[(x + 1) * w + y] >= dp[x * w + (y + 1)]) dBuf += dCh[x++];
+        else aBuf += aCh[y++];
       }
     }
     flushSame();
-    while (x < n) dBuf += md[x++];
-    while (y < m) aBuf += ma[y++];
+    while (x < n) dBuf += dCh[x++];
+    while (y < m) aBuf += aCh[y++];
     flushDiff();
     return { d: esc(pre) + dOut + esc(dSuf), a: esc(pre) + aOut + esc(aSuf) };
   }
@@ -2663,9 +2754,9 @@
       const covered = c.p + c.s;
       const minL = Math.min(d.length, a.length);
       const maxL = Math.max(d.length, a.length) || 1;
-      /* 一方が他方のほぼ接頭＋接尾（語尾を足しただけ等）→ 必ず chg */
+      /* 一方が他方のほぼ接頭＋接尾（語尾を足しただけ等）→ 必ず chg（SIM_THRESHOLD 未満に落ちないよう下限保証・C-48） */
       if (minL > 0 && covered >= minL * 0.85) {
-        return (2 * covered) / (d.length + a.length);
+        return Math.max(SIM_THRESHOLD, (2 * covered) / (d.length + a.length));
       }
       if (minL / maxL < 0.55) return -1;
       const sc = similarity(d, a);
@@ -2673,8 +2764,8 @@
     };
 
     while (dels.length || adds.length) {
-      if (!dels.length) { while (adds.length) emitAdd(adds.shift()); break; }
-      if (!adds.length) { while (dels.length) emitDel(dels.shift()); break; }
+      if (!dels.length) { for (let idx = 0; idx < adds.length; idx++) emitAdd(adds[idx]); adds.length = 0; break; }
+      if (!adds.length) { for (let idx = 0; idx < dels.length; idx++) emitDel(dels[idx]); dels.length = 0; break; }
 
       /* 空行は単独行。ただし空×空は same（左右に空白行が並ぶ） */
       if (adds[0] === "" && dels[0] === "") {
@@ -2695,8 +2786,9 @@
           else if (pairSc(dels[z], adds[0]) >= SIM_THRESHOLD) hit = true;
         }
         if (!hit) {
-          while (dels.length) emitDel(dels.shift());
-          while (adds.length) emitAdd(adds.shift());
+          for (let idx = 0; idx < dels.length; idx++) emitDel(dels[idx]);
+          for (let idx = 0; idx < adds.length; idx++) emitAdd(adds[idx]);
+          dels.length = 0; adds.length = 0;
           break;
         }
       }
@@ -2884,6 +2976,20 @@
     dvw.docToView = m;
     return m;
   }
+  /** 基準タブ行 → view 行の逆引き（差分表示中の左検索ジャンプ・左ミニマップ用・C-18 / C-19） */
+  function baseToViewMap() {
+    const dvw = state.diffView;
+    if (!dvw) return null;
+    if (dvw.baseToView) return dvw.baseToView;
+    const bv = dvw.baseOfView || [];
+    const m = [];
+    for (let v = 0; v < bv.length; v++) {
+      const b = bv[v];
+      if (b >= 0 && m[b] === undefined) m[b] = v;
+    }
+    dvw.baseToView = m;
+    return m;
+  }
 
   /* =========================================================================
      5.23.13 画面外の same 塊はレイアウトを省く（content-visibility・Ver.1.4.5）
@@ -2949,7 +3055,7 @@
     });
   }
 
-  function drowHtml(side, k, inner, gap, a, b, cvPx) {
+  function drowHtml(side, k, inner, gap, a, b, cvPx, extraCls) {
     const sideC = k === "chg" ? " side-" + side : "";
     const ab = ' data-a="' + a + '" data-b="' + b + '"';
     if (gap) {
@@ -2966,8 +3072,9 @@
     const tail = inner.charAt(inner.length - 1) === "\n" ? "<br>" : "";
     /* cvPx が来た塊だけ content-visibility を掛ける（5.23.13）。左右で同じ値が来る */
     const cvC = cvPx ? " cv" : "";
+    const exC = extraCls ? " " + extraCls : "";
     const cvS = cvPx ? ' style="contain-intrinsic-size:auto ' + cvPx + 'px"' : "";
-    return '<div class="drow k-' + k + sideC + cvC + '" data-k="' + k + '"' + ab + cvS +
+    return '<div class="drow k-' + k + sideC + cvC + exC + '" data-k="' + k + '"' + ab + cvS +
       '><div class="dcell">' + inner + tail + "</div></div>";
   }
 
@@ -2976,18 +3083,16 @@
     const R = $("edit-diff-inner").querySelectorAll(".drow");
     const n = Math.min(L.length, R.length);
     if (!n) return;
-    /* ★高さ読みと書きを分離する。交互にやると毎回 reflow で Enter/BS が死ぬ */
-    for (let i = 0; i < n; i++) {
-      L[i].style.minHeight = "";
-      R[i].style.minHeight = "";
-    }
-    /* ★content-visibility を掛けた same 塊は【測らない・書かない】（5.23.13）。
-       画面外だと実寸ではなくプレースホルダの値が返るので、それを minHeight に焼くと
-       行が育つ／左右が食い違う（12章 #118 と同じ型）。
-       同じ文字なので左右の高さは構造的に一致しており、揃える必要がそもそも無い。 */
+    /* ★高さ読みと書きを分離する。交互にやると毎回 reflow で Enter/BS が死ぬ。
+       編集中（.editing）の行は黄枠の高さを保つため minHeight を消さない（C-48）。 */
     const skip = new Array(n);
     for (let i = 0; i < n; i++) {
-      skip[i] = L[i].classList.contains("cv") && R[i].classList.contains("cv");
+      const isEditing = L[i].classList.contains("editing") || R[i].classList.contains("editing");
+      skip[i] = isEditing || (L[i].classList.contains("cv") && R[i].classList.contains("cv"));
+      if (!isEditing) {
+        L[i].style.minHeight = "";
+        R[i].style.minHeight = "";
+      }
     }
     void (L[0] && L[0].offsetHeight);
     /* ★整数の offsetHeight を焼くと、行高 28.5px が 29px に切り上がって【毎回 +0.5px 育つ】。
@@ -3051,8 +3156,10 @@
     return a + t * span;
   }
 
+  let diffRebuildRafGen = 0;
   function rebuildDiffView() {
     if (!state.diffMode) return;
+    const rafGen = ++diffRebuildRafGen;
     /* 編集中 1 行は先に正本へ（再 diff で捨てない） */
     commitDiffLine({ silent: true, noRebuild: true });
     /* ★再描画中に左の古い scrollTop が右へ同期すると、OFF で動かした位置より
@@ -3076,6 +3183,7 @@
       $("ref-inner").innerHTML = msg;
       $("edit-diff-inner").innerHTML = msg;
       state.diffView = { n: 0, marks: [], change: [], docOfView: [], baseOfView: [] };
+      diffBuiltText = neu;
       diffLineEls = [];
       diffLineElsR = [];
       hideDiffLineEd();
@@ -3090,10 +3198,12 @@
       $("edit-empty").style.display = "none";
       innerDiffClass(true);
       state.diffView = { n: 0, marks: [], change: [], docOfView: [], baseOfView: [] };
+      diffBuiltText = neu;
       diffLineEls = [];
       diffLineElsR = [];
       hideDiffLineEd();
       drawLeftMM();
+      drawMinimap("right");
       diffAligning = false;
       return;
     }
@@ -3137,12 +3247,14 @@
       if (!buf.length) return;
       const a = i, b = i + buf.length;
       const h = diffCellHtml(buf);
-      const cv = buf.length >= CV_MIN_LINES ? estChunkPx(buf, wrapM) : 0;
-      left += drowHtml("l", "del", h, false, a, b, cv);
-      right += drowHtml("r", "del", " ", true, a, b, cv);
+      const allEmpty = buf.every(s => s === "") ? "all-empty" : "";
+      /* ★del/add は片側が gap（中身 1 行）なので cv は掛けない（C-20：same 塊専用）。
+         change は 1 塊につき先頭 1 件だけ積み、jumpDiff が塊内で足踏みしないようにする。 */
+      left += drowHtml("l", "del", h, false, a, b, 0, allEmpty);
+      right += drowHtml("r", "del", " ", true, a, b, 0);
+      change.push(a);
       for (let k = 0; k < buf.length; k++) {
         marks.push({ i: i + k, k: "del" });
-        change.push(i + k);
         docOfView[i + k] = -1;
         baseOfView[i + k] = baseLine++;
       }
@@ -3153,12 +3265,12 @@
       if (!buf.length) return;
       const a = i, b = i + buf.length;
       const h = diffCellHtml(buf);
-      const cv = buf.length >= CV_MIN_LINES ? estChunkPx(buf, wrapM) : 0;
-      left += drowHtml("l", "add", " ", true, a, b, cv);
-      right += drowHtml("r", "add", h, false, a, b, cv);
+      const allEmpty = buf.every(s => s === "") ? "all-empty" : "";
+      left += drowHtml("l", "add", " ", true, a, b, 0);
+      right += drowHtml("r", "add", h, false, a, b, 0, allEmpty);
+      change.push(a);
       for (let k = 0; k < buf.length; k++) {
         marks.push({ i: i + k, k: "add" });
-        change.push(i + k);
         docOfView[i + k] = docLine++;
         baseOfView[i + k] = -1;
       }
@@ -3248,8 +3360,10 @@
       if (keepRightOff != null) alignDiffScrollFromRightOff(keepRightOff);
     } catch (_) {}
     requestAnimationFrame(() => {
+      if (rafGen !== diffRebuildRafGen || !state.diffMode) return;
       equalizeDiffRows();
       requestAnimationFrame(() => {
+        if (rafGen !== diffRebuildRafGen || !state.diffMode) return;
         equalizeDiffRows();
         try {
           if (keepRightOff != null) alignDiffScrollFromRightOff(keepRightOff);
@@ -3549,9 +3663,14 @@
       for (let i = heads.length - 1; i >= 0; i--) if (heads[i].line < curLine) { tgt = heads[i]; break; }
     }
     if (!tgt) return false;
-    commitDiffLine({ silent: true });      /* 打ちかけを正本へ入れてから動く（§34） */
-    topDiffOnDocOffset(offsetAtLineStart(full, tgt.line));
-    diffNavHeadLine = tgt.line;
+    const rebuilt = commitDiffLine({ silent: true, sync: true });      /* 打ちかけを同期確定してから動く（C-39） */
+    const fullAfter = docText();
+    const goHead = () => {
+      topDiffOnDocOffset(offsetAtLineStart(fullAfter, tgt.line));
+      diffNavHeadLine = tgt.line;
+    };
+    if (rebuilt) requestAnimationFrame(() => requestAnimationFrame(goHead));
+    else goHead();
     toast("Lv" + tgt.lv + "「" + full.slice(tgt.start, Math.min(tgt.end, tgt.start + 24)) + "」へ");
     return true;
   }
@@ -3627,13 +3746,24 @@
   function cellOffsetAtY(cell, y) {
     const n = cell ? (cell.textContent || "").length : 0;
     if (!n) return 0;
+    const rectOf = idx => {
+      const r = rangeInRoot(cell, idx, idx + 1);
+      const q = r && r.getClientRects();
+      return (q && q.length) ? q[0] : null;
+    };
     let lo = 0, hi = n - 1, best = 0;
     while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const r = rangeInRoot(cell, mid, mid + 1);
-      const q = r && r.getClientRects();
-      const rc = (q && q.length) ? q[0] : null;
-      if (!rc) { lo = mid + 1; continue; }
+      let mid = (lo + hi) >> 1;
+      let rc = rectOf(mid);
+      if (!rc) {
+        let found = -1;
+        for (let step = 1; mid + step <= hi || mid - step >= lo; step++) {
+          if (mid + step <= hi) { rc = rectOf(mid + step); if (rc) { found = mid + step; break; } }
+          if (mid - step >= lo) { rc = rectOf(mid - step); if (rc) { found = mid - step; break; } }
+        }
+        if (found < 0) break;
+        mid = found;
+      }
       if (rc.bottom <= y) { lo = mid + 1; best = mid + 1; }
       else hi = mid - 1;
     }
@@ -3841,23 +3971,30 @@
   function clampDiffPaneHeight(pane, target) {
     if (!pane || !(target > 0)) return;
     let guard = 0;
+    const skipped = new Set();
     while (pane.scrollHeight > target + 0.5 && guard++ < 40) {
-      const drift = pane.scrollHeight - target;
+      const prevSH = pane.scrollHeight;
+      const drift = prevSH - target;
       const scope = pane.id === "edit-diff" ? $("edit-diff-inner")
         : pane.id === "ref-body" ? $("ref-inner")
         : pane;
       if (!scope) break;
-      /* 1) いちばん高い cv 行の CIS を削る */
+      const pr = pane.getBoundingClientRect();
+      /* 1) 画面外にあるいちばん高い cv 行の CIS を削る（画面内 cv は CIS を書いても実寸不変・C-27） */
       const cvs = [...scope.querySelectorAll(".drow.cv")];
       let best = null, bestH = 0;
       for (let i = 0; i < cvs.length; i++) {
-        const h = cvs[i].getBoundingClientRect().height;
-        if (h > bestH) { bestH = h; best = cvs[i]; }
+        const el = cvs[i];
+        if (skipped.has(el)) continue;
+        const rr = el.getBoundingClientRect();
+        if (rr.bottom > pr.top && rr.top < pr.bottom) continue;   // 画面内はスキップ
+        if (rr.height > bestH) { bestH = rr.height; best = el; }
       }
       if (best && bestH > 16) {
         const nh = Math.max(14, bestH - drift);
         try { best.style.containIntrinsicSize = "auto " + nh.toFixed(2) + "px"; } catch (_) {}
         void pane.offsetHeight;
+        if (pane.scrollHeight >= prevSH - 0.5) skipped.add(best);
         continue;
       }
       /* 2) 編集中以外の minHeight を外す（equalize の焼き残り） */
@@ -3896,7 +4033,8 @@
        出ないので、split("\n") の結果は塊の行数とぴったり合う。合わなければ触らない。 */
     /* ★ほぐした前後の塊にも content-visibility を掛け直す（5.23.13）。
        付け忘れると、大きな塊をほぐした瞬間に【その塊が全部レイアウトされる】。 */
-    const splitCell = (row, side) => {
+    const kind = R.dataset.k || "same";
+    const splitCell = (row, side, rowKind) => {
       const cell = row.querySelector(".dcell");
       const lines = (cell ? (cell.textContent || "") : "").split("\n");
       if (lines.length !== b - a) return null;
@@ -3905,16 +4043,40 @@
       /* cv の高さは後で旧高から配分する。ここでは仮 0（cv なし）で組み、直後に付ける。 */
       if (k > a) {
         const head = lines.slice(0, k - a);
-        html += drowHtml(side, "same", diffCellHtml(head), false, a, k, 0);
+        const ex = rowKind === "add" && head.every(s => s === "") ? "all-empty" : "";
+        html += drowHtml(side, rowKind, diffCellHtml(head), false, a, k, 0, ex);
       }
-      html += drowHtml(side, "same", diffCellHtml([lines[k - a]]), false, k, k + 1);
+      {
+        const midLine = lines[k - a];
+        const ex = rowKind === "add" && midLine === "" ? "all-empty" : "";
+        html += drowHtml(side, rowKind, diffCellHtml([midLine]), false, k, k + 1, 0, ex);
+      }
       if (k + 1 < b) {
         const tail2 = lines.slice(k + 1 - a);
-        html += drowHtml(side, "same", diffCellHtml(tail2), false, k + 1, b, 0);
+        const ex = rowKind === "add" && tail2.every(s => s === "") ? "all-empty" : "";
+        html += drowHtml(side, rowKind, diffCellHtml(tail2), false, k + 1, b, 0, ex);
       }
       return html;
     };
-    const lhtml = splitCell(L, "l"), rhtml = splitCell(R, "r");
+    const splitGap = (side, rowKind) => {
+      let html = "";
+      if (k > a) html += drowHtml(side, rowKind, " ", true, a, k, 0);
+      html += drowHtml(side, rowKind, " ", true, k, k + 1, 0);
+      if (k + 1 < b) html += drowHtml(side, rowKind, " ", true, k + 1, b, 0);
+      return html;
+    };
+    /* ★2 行以上連続した add 塊も 3 分割して 1 行編集できるようにする（C-04）。
+       左は gap 3 枚に割り、右のほぐし断片の高さへ揃える。 */
+    let lhtml, rhtml;
+    if (kind === "add" && L.classList.contains("gap")) {
+      rhtml = splitCell(R, "r", "add");
+      lhtml = rhtml != null ? splitGap("l", "add") : null;
+    } else if (kind === "same") {
+      lhtml = splitCell(L, "l", "same");
+      rhtml = splitCell(R, "r", "same");
+    } else {
+      return R;
+    }
     if (lhtml == null || rhtml == null) return R;
     const lParent = L.parentNode, rParent = R.parentNode;
     const lBox = document.createElement("div");
@@ -3930,6 +4092,17 @@
     const nR = diffLineElsR.filter(el => +el.dataset.a >= a && +el.dataset.b <= b);
     for (let i = 0; i < nL.length; i++) nL[i].style.minHeight = "";
     for (let i = 0; i < nR.length; i++) nR[i].style.minHeight = "";
+
+    if (kind === "add") {
+      /* add 塊のほぐし：各断片の右実寸へ左 gap の minHeight を揃える（cv は付けない） */
+      const n = Math.min(nL.length, nR.length);
+      const hr = new Array(n);
+      for (let i = 0; i < n; i++) hr[i] = nR[i].getBoundingClientRect().height;
+      for (let i = 0; i < n; i++) {
+        if (hr[i] > 0) nL[i].style.minHeight = hr[i].toFixed(2) + "px";
+      }
+      return drowForViewLine(viewLine, diffLineElsR) || rFirst;
+    }
 
     /** ほぐし断片の高さを【旧塊の高さ】に閉じ込める。mid は実測、head/tail は残りを行数比で CIS。 */
     function pinExpandParts(parts, oldH, midA) {
@@ -4097,10 +4270,8 @@
 
   function setDocTextQuiet(next) {
     /* diff 編集中の正本更新。hidden の #edit-area へ毎回代入すると 10万字で固まる。
-       docCache だけ進める。OFF/commit の setWholeDoc で area と揃う。 */
-    docHead = "";
+       ★docHead / headTop は壊さない（C-05）。docCache だけ進め、OFF/commit の setWholeDoc で揃える。 */
     docCache = next;
-    headTop = 0;
   }
 
   /** opt.sync=true なら rebuild をその場で（他行へ移るとき）。打鍵中は呼ぶな */
@@ -4146,7 +4317,7 @@
         if (multi) return rg.start + body.length;
         return rg.start + Math.min(caretInLine, body.length);
       })(),
-      focusDocLine: multi ? docLine + body.split("\n").length - 1 : (opt.refocus ? docLine : null),
+      focusDocLine: opt.refocus ? (multi ? docLine + body.split("\n").length - 1 : docLine) : null,
       caretInLine: multi ? body.split("\n").pop().length : caretInLine,
       selectEnd: !!opt.selectEnd,
       label: opt.label || "diff行編集",
@@ -4211,39 +4382,42 @@
     try { $("edit-dirty").textContent = " ●"; } catch (_) {}
 
     const after = () => {
-      if (!opt.noRebuild && state.diffMode) {
-        /* ★古いピクセル位置を当て直さない。行を挿入すると左右で伸び方が違うので、
-           同じ scrollTop を両方に入れると【左右で違う行】が上端に来る＝行がズレて見える。
-           位置は rebuildDiffView が keepOff（文字オフセット）から左右そろえて決める。 */
-        if (keepOff != null) pendingDiffAlignOff = keepOff;
-        rebuildDiffView();
-        holdDiffSync();
-        requestAnimationFrame(() => {
-          drawLeftMM();
-          drawMinimap("right");
-        });
-        if (wantFocus != null && !opt.noHide) {
-          /* equalize の rAF のあとに黄枠を載せる（高さ0行に mount しない） */
+      try {
+        if (!opt.noRebuild && state.diffMode) {
+          /* ★古いピクセル位置を当て直さない。行を挿入すると左右で伸び方が違うので、
+             同じ scrollTop を両方に入れると【左右で違う行】が上端に来る＝行がズレて見える。
+             位置は rebuildDiffView が keepOff（文字オフセット）から左右そろえて決める。 */
+          if (keepOff != null) pendingDiffAlignOff = keepOff;
+          rebuildDiffView();
+          holdDiffSync();
           requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              const vl = viewLineForDocLine(wantFocus);
-              if (vl < 0) return;
-              beginDiffLineEdit(vl, {
-                selectEnd: !!wantSelEnd,
-                caret: wantCaret
-              });
-              const row = drowForViewLine(vl, diffLineElsR);
-              keepDiffRowVisible(row);   /* ★scrollIntoView に任せると中央へ寄せられる（S-2） */
-              copyDiffScroll(true);      /* 右だけ動くので左を写す（§42） */
-            });
+            drawLeftMM();
+            drawMinimap("right");
           });
+          if (wantFocus != null && !opt.noHide) {
+            /* equalize の rAF のあとに黄枠を載せる（高さ0行に mount しない） */
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                const vl = viewLineForDocLine(wantFocus);
+                if (vl < 0) return;
+                beginDiffLineEdit(vl, {
+                  selectEnd: !!wantSelEnd,
+                  caret: wantCaret
+                });
+                const row = drowForViewLine(vl, diffLineElsR);
+                keepDiffRowVisible(row);   /* ★scrollIntoView に任せると中央へ寄せられる（S-2） */
+                copyDiffScroll(true);      /* 右だけ動くので左を写す（§42） */
+              });
+            });
+          }
         }
+        try { updateHeader({ statsDelay: true }); } catch (_) {}
+        clearTimeout(saveTimer);
+        if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
+      } finally {
+        diffRebuildBusy = false;
+        document.documentElement.style.cursor = "";
       }
-      try { updateHeader({ statsDelay: true }); } catch (_) {}
-      clearTimeout(saveTimer);
-      if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
-      diffRebuildBusy = false;
-      document.documentElement.style.cursor = "";
     };
 
     if (opt.noRebuild) {
@@ -4319,7 +4493,7 @@
     if (!a || !b) return true;                       // 測れないときは端とみなす（従来動作に落ちる）
     return Math.abs(a.top - b.top) < 1;
   }
-  /** text の最初("first")／最後("last") の表示行で、x にいちばん近い文字位置 */
+  /** text の最初("first")／最後("last") の表示行で、x にいちばん近い文字位置（対象行のみ走査・C-27） */
   function offsetNearestX(ta, text, x, which) {
     const n = String(text == null ? "" : text).length;
     if (x == null || !n) return which === "first" ? 0 : n;
@@ -4327,11 +4501,22 @@
     const edge = rectInLineMirror(m, which === "first" ? 0 : n);
     if (!edge) return which === "first" ? 0 : n;
     let best = which === "first" ? 0 : n, bestDx = Infinity;
-    for (let i = 0; i <= n; i++) {
-      const r = rectInLineMirror(m, i);
-      if (!r || Math.abs(r.top - edge.top) >= 1) continue;   // 別の表示行は見ない
-      const dx = Math.abs(r.left - x);
-      if (dx < bestDx) { bestDx = dx; best = i; }
+    if (which === "first") {
+      for (let i = 0; i <= n; i++) {
+        const r = rectInLineMirror(m, i);
+        if (!r) continue;
+        if (Math.abs(r.top - edge.top) >= 1) break;
+        const dx = Math.abs(r.left - x);
+        if (dx < bestDx) { bestDx = dx; best = i; }
+      }
+    } else {
+      for (let i = n; i >= 0; i--) {
+        const r = rectInLineMirror(m, i);
+        if (!r) continue;
+        if (Math.abs(r.top - edge.top) >= 1) break;
+        const dx = Math.abs(r.left - x);
+        if (dx < bestDx) { bestDx = dx; best = i; }
+      }
     }
     return best;
   }
@@ -4347,18 +4532,18 @@
     const nLines = docText().split("\n").length;
     if (targetDoc >= nLines) return;
     const lineTa = $("diff-line-ed");
-    const body = lineTa && lineTa.classList.contains("show")
-      ? lineTa.value.replace(/\n/g, "")
-      : null;
+    const body = lineTa && lineTa.classList.contains("show") ? lineTa.value : null;
     const which = dir < 0 ? "last" : "first";      // ↑なら移る先の最終表示行、↓なら先頭表示行
-    /* 行に変更があれば正本へ書いて rebuild しつつ target を開く */
+    /* 行に変更があれば（autoSave 等で docCache 先行更新済みも含む・C-05）正本へ書いて rebuild しつつ target を開く */
     if (body != null) {
       const live = docText();
       const rg = docLineRange(live, curDoc);
-      if (rg && live.slice(rg.start, rg.end) !== body) {
+      if (rg && (live.slice(rg.start, rg.end) !== body || live !== diffEdit.snapFull)) {
         const next = live.slice(0, rg.start) + body + live.slice(rg.end);
+        const addedLines = body.indexOf("\n") >= 0 ? body.split("\n").length - 1 : 0;
+        const adjTarget = dir > 0 ? targetDoc + addedLines : targetDoc;
         /* ★桁は【ミラーがまだ測れるうち】に出す（hide 後は幅が 0 になる） */
-        const trg = docLineRange(next, targetDoc);
+        const trg = docLineRange(next, adjTarget);
         const tbody = trg ? next.slice(trg.start, trg.end) : "";
         const col = goalX != null
           ? offsetNearestX(lineTa, tbody, goalX, which)
@@ -4366,7 +4551,7 @@
         applyDiffDocChange(next, {
           snapFull: diffEdit.snapFull,
           caret: rg.start + (dir < 0 ? body.length : 0),
-          focusDocLine: targetDoc,
+          focusDocLine: adjTarget,
           caretInLine: col,
           label: "diff行編集",
           opt: { sync: true }
@@ -4506,8 +4691,7 @@
     lineTa.value = body;
     mountDiffLineEd(row);
     focusDiffLineEd();
-    const pos = opt.caret != null ? Math.max(0, Math.min(body.length, opt.caret))
-      : (opt.selectEnd ? body.length : body.length);
+    const pos = opt.caret != null ? Math.max(0, Math.min(body.length, opt.caret)) : body.length;
     try { lineTa.setSelectionRange(pos, pos); } catch (_) {}
   }
 
@@ -4568,8 +4752,8 @@
       if (diffEdit.docLine <= 0) return;
       e.preventDefault();
       const live = docText();
-      /* 先に現在行の未 commit を正本へ（re-diff なし） */
-      const body = lineTa.value.replace(/\n/g, "");
+      /* 先に現在行の未 commit を正本へ（re-diff なし。複数行貼付の改行も落とさない・C-05） */
+      const body = lineTa.value;
       let base = live;
       const patched = patchDocLineBody(diffEdit.docLine, body);
       if (patched != null) { setDocTextQuiet(patched); base = patched; }
@@ -4582,7 +4766,7 @@
         snapFull: diffEdit.snapFull,
         caret: joinAt,
         focusDocLine: diffEdit.docLine - 1,
-        selectEnd: true,
+        caretInLine: prev.end - prev.start,
         label: "diff行結合",
         opt: {}
       });
@@ -4604,26 +4788,30 @@
     try { clearDiffJumpFlash(); } catch (_) {}
     /* 高さだけ。正本文字列の再構築も re-diff もしない（10万字で打鍵が死ぬ） */
     const fs = parseFloat($("opt-font").value) || 15;
-    const baseH = Math.round(fs * 1.9);
+    const baseH = fs * 1.9;
     lineTa.style.height = "auto";
     const h = Math.max(baseH, lineTa.scrollHeight);
-    lineTa.style.height = h + "px";
+    lineTa.style.height = h.toFixed(2) + "px";
     if (diffEdit.row) {
-      diffEdit.row.style.minHeight = h + "px";
       const L = drowForViewLine(diffEdit.viewLine, diffLineEls);
-      if (L) L.style.minHeight = h + "px";
+      /* ★元の minHeight を diffEdGrown に控えてから広げる（閉じるとき戻す・C-38） */
+      if (!diffEdGrown) {
+        diffEdGrown = { r: diffEdit.row, l: L, rh: diffEdit.row.style.minHeight, lh: L ? L.style.minHeight : null };
+      }
+      const px = h.toFixed(2) + "px";
+      diffEdit.row.style.minHeight = px;
+      if (L) L.style.minHeight = px;
     }
     clearTimeout(saveTimer);
     if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
   }
 
-  /** 行 textarea → docCache だけ（autoSave / commit 直前） */
+  /** 行 textarea → docCache だけ（autoSave / commit 直前。複数行貼付も落とさない・C-05） */
   function flushDiffLineToCache() {
     if (!diffEdit || diffLineComposing) return;
     const lineTa = $("diff-line-ed");
     if (!lineTa || !lineTa.classList.contains("show")) return;
     const body = lineTa.value;
-    if (body.indexOf("\n") >= 0) return;
     const next = patchDocLineBody(diffEdit.docLine, body);
     if (next != null) setDocTextQuiet(next);
   }
@@ -4808,7 +4996,11 @@
 
   function jumpDiff(dir) {
     if (!state.diffMode || !state.diffView) return;
-    commitDiffLine({ silent: true });
+    const rebuilt = commitDiffLine({ silent: true, sync: true });
+    if (rebuilt) {
+      requestAnimationFrame(() => requestAnimationFrame(() => jumpDiff(dir)));
+      return;
+    }
     const ch = state.diffView.change || [];
     if (!ch.length) { toast("差分はありません"); return; }
     /* ★起点: ①手スクロールしていなければ diffJumpI / diffJumpViewLine
@@ -4991,9 +5183,10 @@
   function setDiffMode(on) {
     const next = !!on;
     if (state.diffMode === next) { syncDiffChrome(); return; }
-    /* 遅延 rebuild（syncDiffToCaret）が ON/OFF 直後に走って位置を壊さない */
-    if (diffTimer) { clearTimeout(diffTimer); diffTimer = null; }
+    /* 遅延 rebuild（syncDiffToCaret）が ON/OFF 直後に走って位置を壊さない（C-28） */
+    diffTimer = null;
     if (!next) {
+      diffRebuildRafGen++;
       pendingDiffAlignOff = null;
       diffNavHeadLine = null;
       diffJumpNeedPrime = false;
@@ -5017,7 +5210,10 @@
       const keepLeftScroll = $("ref-body").scrollTop;
       suppressLeftScroll = true;
       try {
-        setWholeDoc(docText());
+        /* ★diff 中に編集がなければ setWholeDoc せず通常モードのブラウザ Undo 履歴を保つ（C-37） */
+        const liveFull = docText();
+        if (liveFull !== docHead + ta().value) setWholeDoc(liveFull);
+        else { overlayForceHeavy = true; }
         state.diffMode = false;
         diffSessionReadOff = keepRightOff;
         diffSessionScrolled = false;
@@ -5082,8 +5278,10 @@
       } finally {
         document.body.classList.remove("diff-busy");
         document.documentElement.style.cursor = "";
-        const n = (state.diffView && state.diffView.change) ? state.diffView.change.length : 0;
-        toast(n ? ("差分 " + n + " 箇所（↑↓ で移動できます）") : "差分はありません");
+        if (state.diffMode) {
+          const n = (state.diffView && state.diffView.change) ? state.diffView.change.length : 0;
+          toast(n ? ("差分 " + n + " 箇所（↑↓ で移動できます）") : "差分はありません");
+        }
       }
     };
     requestAnimationFrame(() => { requestAnimationFrame(run); });
@@ -5116,13 +5314,17 @@
     if (state.tabs[i].kind) { toast("このタブは閉じられません"); return; }   // システムタブ
     rememberScroll();
     const [t] = state.tabs.splice(i, 1);
-    state.closed.push({ name: t.name, text: t.text, scroll: t.scroll, at: i, fileSaved: !!t.fileSaved });
+    state.closed.push({
+      name: t.name, text: t.text, scroll: t.scroll, at: i,
+      fileSaved: !!t.fileSaved, handle: t.handle || null, note: t.note || ""
+    });
     // 上限 10 件（B-1 / 12章 #11）。本文ごと抱えるので無制限だとメモリが伸び続ける
     while (state.closed.length > CLOSED_MAX) state.closed.shift();
     if (state.activeTab === id) {
       const next = state.tabs[Math.min(i, state.tabs.length - 1)];
       state.activeTab = next ? next.id : null;
-      renderTabs(); runRefSearch(); restoreScroll();
+      state.refIdx = -1;
+      renderTabs(); runRefSearch(); if (!state.diffMode) restoreScroll();
     } else {
       renderTabs();
     }
@@ -5132,7 +5334,11 @@
   function undoClose() {
     const c = state.closed.pop();
     if (!c) return;
-    const t = { id: "t" + (++tabSeq), name: c.name, text: c.text, scroll: c.scroll, heads: null, kind: null, fileSaved: !!c.fileSaved };
+    const t = {
+      id: "t" + (++tabSeq), name: c.name, text: c.text, scroll: c.scroll,
+      heads: null, kind: null, fileSaved: !!c.fileSaved,
+      handle: c.handle || null, note: c.note || ""
+    };
     state.tabs.splice(Math.max(sysCount(), Math.min(c.at, state.tabs.length)), 0, t);
     updateUndoChip();
     setActiveTab(t.id);
@@ -5150,9 +5356,10 @@
     if (state.activeTab === id) return;
     rememberScroll();
     state.activeTab = id; state.refIdx = -1;
-    const t = state.tabs.find(x => x.id === id);
-    renderTabs(); runRefSearch(); restoreScroll();
-    if (state.diffMode) rebuildDiffView();
+    renderTabs();
+    /* ★diff 中は runRefSearch() → renderRef() が rebuildDiffView() まで行う（二重実行と restoreScroll 競合を防止・C-30） */
+    runRefSearch();
+    if (!state.diffMode) restoreScroll();
   }
   function restoreScroll() {
     if (suppressLeftScroll) return;
@@ -5271,7 +5478,7 @@
   }
 
   function renderRef() {
-    if (state.diffMode) { rebuildDiffView(); return; }
+    if (state.diffMode) { updateRefSearchEnabled(); rebuildDiffView(); return; }
     const t = activeTabObj(), inner = $("ref-inner");
     const empty = refIsEmpty();
     $("ref-body").classList.toggle("origin-view", !!t && t.kind === SYS.ORIGIN);
@@ -5331,10 +5538,18 @@
          割れるので、▲▼ で色を移すときは番号でまとめて掴む（5.4G・moveRefCur）。 */
       if (isHit) frag = '<mark data-hi="' + hj + '"' + (hj === state.refIdx ? ' class="cur"' : '') + '>' + frag + '</mark>';
       if (hd && hd.ruby) {
-        if (e <= hd.base0) frag = '<span class="rb-bar">' + frag + "</span>";
-        else if (s >= hd.open && e <= hd.open + 1) frag = "<rp>" + frag + "</rp>";
-        else if (s >= hd.open + 1 && e <= hd.close) frag = "<rt>" + frag + "</rt>";
-        else if (s >= hd.close) frag = "<rp>" + frag + "</rp>";
+        if (e <= hd.base0) {
+          if (s === hd.start) frag = '<span class="rb-bar">' + frag;
+          if (e === hd.base0) frag += "</span>";
+        } else if (s >= hd.open && e <= hd.open + 1) {
+          frag = "<rp>" + frag + "</rp>";
+        } else if (s >= hd.open + 1 && e <= hd.close) {
+          /* ★検索ヒット境界で <rt> を複数に割らない（C-36） */
+          if (s === hd.open + 1) frag = "<rt>" + frag;
+          if (e === hd.close) frag += "</rt>";
+        } else if (s >= hd.close) {
+          frag = "<rp>" + frag + "</rp>";
+        }
         if (s === hd.start) frag = "<ruby>" + frag;
         if (e === hd.end) frag += "</ruby>";
       } else if (hd) {
@@ -5358,12 +5573,23 @@
     root.appendChild(document.createElement("br"));
   }
 
-  function findAll(text, q) {
+  function findAll(text, q, cap) {
     const out = [];
     if (!q) return out;
+    const limit = cap == null ? 5000 : cap;
     const lc = text.toLowerCase(), lq = q.toLowerCase();
+    /* ★İ 等で toLowerCase() が文字列長を変える稀ケースのみ RegExp へ切替（C-48） */
+    if (lc.length !== text.length || lq.length !== q.length) {
+      const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+      let m;
+      while ((m = re.exec(text)) !== null && out.length < limit) {
+        out.push({ start: m.index, end: m.index + m[0].length });
+        if (!m[0].length) re.lastIndex++;
+      }
+      return out;
+    }
     let i = lc.indexOf(lq);
-    while (i !== -1 && out.length < 5000) { out.push({ start: i, end: i + q.length }); i = lc.indexOf(lq, i + Math.max(1, q.length)); }
+    while (i !== -1 && out.length < limit) { out.push({ start: i, end: i + q.length }); i = lc.indexOf(lq, i + Math.max(1, q.length)); }
     return out;
   }
 
@@ -5545,6 +5771,31 @@
     if (!state.refHits.length) return;
     state.refIdx = (state.refIdx + d + state.refHits.length) % state.refHits.length;
     updateCount("ref");
+    /* ★diff 表示中は renderRef()→rebuildDiffView() へ落とさない（C-19）。
+       基準タブの行番号を view 行へ写し、左右そろえてスクロールする。 */
+    if (state.diffMode) {
+      const t = activeTabObj();
+      const h = state.refHits[state.refIdx];
+      const map = baseToViewMap();
+      if (t && h && map && diffLineEls.length) {
+        const baseText = baseTabText();
+        const bLine = lineIndexFrom(lineStartTable(baseText), Math.min(h.start, baseText.length));
+        const vl = map[bLine];
+        if (vl != null && vl >= 0) {
+          const rb = $("ref-body"), ed = $("edit-diff");
+          const y = diffYForLine(vl, diffLineEls);
+          const max = Math.max(0, rb.scrollHeight - rb.clientHeight);
+          const want = Math.max(0, Math.min(max, Math.round(y - rb.clientHeight / 2)));
+          diffAlignHoldUntil = performance.now() + 250;
+          rb.scrollTop = want;
+          if (ed) ed.scrollTop = Math.max(0, Math.min(Math.max(0, ed.scrollHeight - ed.clientHeight), want));
+          rememberScroll();
+          drawMinimap("left");
+          drawMinimap("right");
+        }
+      }
+      return;
+    }
     /* ★色を 1 箇所移すために本文 HTML を組み直さない（5.4G）。
        右ペイン（markCurrentHit）と同じく class の付け替えで済ませる。
        ★内訳（10万字・5,000 ヒット）: querySelectorAll 0.7ms／class 付け外し 0.2ms／
@@ -5553,12 +5804,23 @@
          毎回 200ms 前後を払い続けていた。 */
     let target = moveRefCur();
     if (!target) { renderRef(); target = $("ref-inner").querySelector("mark.cur"); }
+    /* ★｜/《/》など非表示要素内の <mark.cur> は offsetTop === 0 になり文書先頭へ飛ぶ。
+       同じ data-hi の可視 <mark> または親 <ruby> をスクロール対象にする（C-36）。 */
+    let scrollTarget = target;
+    if (scrollTarget && !scrollTarget.getClientRects().length) {
+      const same = $("ref-inner").querySelectorAll('mark[data-hi="' + state.refIdx + '"]');
+      let vis = null;
+      for (let i = 0; i < same.length; i++) {
+        if (same[i].getClientRects().length) { vis = same[i]; break; }
+      }
+      scrollTarget = vis || (scrollTarget.closest ? scrollTarget.closest("ruby") : null) || scrollTarget;
+    }
     const rb = $("ref-body");
-    if (target) { rb.scrollTop = target.offsetTop - rb.clientHeight / 2; rememberScroll(); drawMinimap("left"); }
+    if (scrollTarget) { rb.scrollTop = scrollTarget.offsetTop - rb.clientHeight / 2; rememberScroll(); drawMinimap("left"); }
   }
   function updateCount(which) {
     if (which === "ref") {
-      // どのタブでも「N / M」に統一する。増減行数は「変更」タブの tooltip に出す
+      // どのタブでも「N / M」に統一する
       $("ref-count").textContent = state.refHits.length ? (state.refIdx + 1) + " / " + state.refHits.length : "0 / 0";
     }
     else $("ed-count").textContent = state.edHits.length ? (state.edIdx + 1) + " / " + state.edHits.length : "0 / 0";
@@ -5571,13 +5833,21 @@
      edIdx が 1000 以上だと現在ヒットが着色されない（選択とスクロールは動く）。
      これは仕様。上げるなら「現在ヒットだけは常に描く」を先に用意すること（5.4）。 */
   const HIT_RENDER_CAP = 1000;
+  function edSearchStale() {
+    const q = $("ed-q").value;
+    if (state.edHitsQuery !== null && state.edHitsQuery !== q) return true;
+    if (state.edHitsSrc !== null && state.edHitsSrc !== docText()) return true;
+    if (q && state.edHitsSrc === null) return true;
+    return false;
+  }
   function buildHitLayer() {
-    /* 保険：ヒットが古いテキストに対するものなら作り直す（5.4D）。
-       矩形はミラー上の文字位置から求めるので、テキストが変わった状態で
-       古いオフセットを使うとハイライトがずれる。 */
-    if (state.edHitsSrc !== null && state.edHitsSrc !== docText()) {
-      state.edHits = findAll(docText(), $("ed-q").value);
+    /* 保険：ヒットが古いテキストまたは古い検索語に対するものなら作り直す（5.4D / C-15）。 */
+    const curQ = $("ed-q").value;
+    if ((state.edHitsSrc !== null && state.edHitsSrc !== docText())
+        || (state.edHitsQuery !== null && state.edHitsQuery !== curQ)) {
+      state.edHits = findAll(docText(), curQ);
       state.edHitsSrc = docText();
+      state.edHitsQuery = curQ;
       if (state.edIdx >= state.edHits.length) state.edIdx = state.edHits.length ? nearestHitIdx(state.edHits, docSelStart()) : -1;
       if (state.edHits.length && state.edIdx < 0) state.edIdx = nearestHitIdx(state.edHits, docSelStart());
       updateCount("ed");
@@ -5605,11 +5875,15 @@
   let edQComposing = false;
   function runEdSearch(keepIdx) {
     cancelEdSearch();           /* ★予約の取り消し。理由は 5.4G */
+    const q = $("ed-q").value;
     state.edHitsSrc = docText();       // どのテキストに対するヒットか（5.4D）
-    state.edHits = findAll(docText(), $("ed-q").value);
-    if (!keepIdx || state.edIdx >= state.edHits.length) state.edIdx = state.edHits.length ? nearestHitIdx(state.edHits, docSelStart()) : -1;
+    state.edHitsQuery = q;             // どの検索語に対するヒットか（C-15）
+    state.edHits = findAll(docText(), q);
+    if (!keepIdx || state.edIdx < 0 || state.edIdx >= state.edHits.length) {
+      state.edIdx = state.edHits.length ? nearestHitIdx(state.edHits, docSelStart()) : -1;
+    }
     updateCount("ed");
-    syncMirrorText(); buildHitLayer(); drawMinimap("right");
+    syncMirrorStyle(); syncMirrorText(); syncEditLayersScroll(); buildHitLayer(); drawMinimap("right");
     syncQClear("ed-q");
   }
   function stepEd(d) {
@@ -5618,8 +5892,8 @@
     let rebuilt = false;
     if (state.diffMode) {
       if (commitDiffLine({ silent: true, sync: true })) rebuilt = true;
-      if (state.edHitsSrc !== null && state.edHitsSrc !== docText()) runEdSearch(true);
     }
+    if (edSearchStale()) runEdSearch(state.edHitsQuery === $("ed-q").value);
     if (!state.edHits.length) return;
     state.edIdx = (state.edIdx + d + state.edHits.length) % state.edHits.length;
     const h = state.edHits[state.edIdx];
@@ -5642,10 +5916,11 @@
   function scrollToOffset(off) {
     /* ★窓に載っていない位置へはスクロールできない。先に窓を張り直す（5.19） */
     if (off < docBase()) { pushWinUndo(); rebaseWindow(off - WIN_KEEP_TGT); }
-    syncMirrorStyle(); syncMirrorText();
+    syncMirrorStyle(); syncMirrorText(); syncEditLayersScroll();
     const p = toContent(rectForOffset(off));
     const max = Math.max(0, rScroll().scrollHeight - rScroll().clientHeight);
     rScroll().scrollTop = Math.max(0, Math.min(max, p.top - rScroll().clientHeight / 2));
+    syncEditLayersScroll();
   }
 
   /* =======================================================
@@ -5654,7 +5929,12 @@
   function insertText(text) {
     let ok = false;
     try { ok = document.execCommand("insertText", false, text); } catch (_) {}
-    if (!ok) { const t = ta(); t.setRangeText(text, t.selectionStart, t.selectionEnd, "end"); }
+    if (!ok) {
+      const t = ta();
+      t.setRangeText(text, t.selectionStart, t.selectionEnd, "end");
+      docInvalidate();
+      editedSinceMark = true;
+    }
   }
   /* 右検索バー［ルビ］。クリックで選択が消えるので pointerdown で範囲を控える */
   let markSnap = null;
@@ -5727,16 +6007,18 @@
     updateCaret(); $("ed-r").focus();
     toast("1件置換しました");
   }
+  let allowEdRUndo = false;
   function replaceAll() {
     const q = $("ed-q").value;
     if (!q) { toast("検索文字列を入力してください"); return; }
-    const hits = findAll(docText(), q);
+    /* ★表示用の 5,000 件上限を掛けず全件置換する（C-07） */
+    const hits = findAll(docText(), q, Infinity);
     if (!hits.length) { toast("検索結果がありません"); return; }
     const rep = $("ed-r").value, src = docText();
     let out = "", pos = 0;
     for (const h of hits) { out += src.slice(pos, h.start) + rep; pos = h.end; }
     out += src.slice(pos);
-    const t = ta(), keep = rScrollTopDoc(), caret = docSelStart();
+    const keep = rScrollTopDoc(), caret = docSelStart();
     /* ★全文の差し替えなので value 代入＋自前 Undo（5.15.3 と同じ経路）。
        execCommand("insertText") に全文を渡すと 12万字で約10秒フリーズする（未処置 L-1 で解消）。
        Ctrl+Z 1 回で全件戻るのは undoStep() が控えを 1 つ持つことで保つ。
@@ -5749,6 +6031,7 @@
     setDocSel(at, at);
     rScroll().scrollTop = keep;     /* setWholeDoc で headTop=0 に戻っている */
     onEdit(true); runEdSearch(); $("ed-r").focus();
+    allowEdRUndo = true;
     toast(hits.length + "件を置換しました（Ctrl+Z で元に戻せます）");
   }
 
@@ -5773,13 +6056,13 @@
   function sepPatterns() {
     return String(state.sepPat || "").split("\n").map(x => x.trimEnd().replace(/^\uFEFF/, "")).filter(x => x.length > 0);
   }
-  function isSepLine(line) {
-    const pats = sepPatterns();
+  function isSepLine(line, preTrimmedPats) {
+    const pats = preTrimmedPats || sepPatterns();
     if (!pats.length) return false;
     const t = line.trim();
     for (let i = 0; i < pats.length; i++) {
-      const p = pats[i];
-      if (t === p.trim()) return true;
+      const p = preTrimmedPats ? pats[i] : pats[i].trim();
+      if (t === p) return true;
     }
     return false;
   }
@@ -5805,6 +6088,7 @@
     const n = ls.length;
     if (n < 2) return { text: src, count: 0 };
     const out = [ls[0]];
+    const sepPats = kind === "sep" ? sepPatterns().map(p => p.trim()) : null;
     let count = 0;
     for (let i = 0; i < n - 1; i++) {
       const a = ls[i], b = ls[i + 1];
@@ -5814,7 +6098,7 @@
         else if (kind === "serif-narr") need = isSerif(a) !== isSerif(b);
         else if (kind === "serif-all") need = isSerif(a) || isSerif(b);
         else if (kind === "para-serif-all") need = isParaOrSerif(a) || isParaOrSerif(b);
-        else if (kind === "sep") need = isSepLine(a) || isSepLine(b);
+        else if (kind === "sep") need = isSepLine(a, sepPats) || isSepLine(b, sepPats);
       }
       if (need) { out.push(""); count++; }
       out.push(b);
@@ -5869,13 +6153,21 @@
             return;
           }
           const keep = rScrollTopDoc();
+          const keepDiffOff = state.diffMode && diffLineElsR.length ? docOffsetAtDiffRightTop() : null;
           const caret0 = docSelStart();                          // 控えに入れる【整形前】の位置
           const caret = Math.min(caret0, r.text.length);
           markUndo({ text: src, name: state.fileName, handle: state.fileHandle,
                      origin: state.origin, dirty: state.dirty, fileSaved: state.fileSaved, prevTabId: null,
                      label: label, keepView: true, scroll: keep, caret: caret0 });
+          if (state.diffMode) hideDiffLineEd();
           setWholeDoc(r.text);
           if (state.diffMode) {
+            if (keepDiffOff != null) pendingDiffAlignOff = Math.min(keepDiffOff, r.text.length);
+            state.dirty = true;
+            updateHeader();
+            runEdSearch();
+            clearTimeout(saveTimer);
+            if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
             rebuildDiffView();
           } else {
             t.focus();
@@ -6271,7 +6563,9 @@
     }
 
     const cellTxt = hit.cell ? (hit.cell.textContent || "") : "";
-    let cellOff = hit.node ? charOffsetInRoot(hit.cell, hit.node, hit.nodeOffset) : cellTxt.length;
+    let cellOff = hit.node
+      ? charOffsetInRoot(hit.cell, hit.node, hit.nodeOffset)
+      : (hit.cell ? cellOffsetAtY(hit.cell, y) : 0);
     cellOff = Math.max(0, Math.min(cellTxt.length, cellOff));
 
     let off;
@@ -6292,10 +6586,13 @@
       };
     }
 
-    /* 行単位：論理行の上半分なら【その行の前】、下半分なら【次の行の前】へ */
-    const box = diffLogicalLineRect(hit.cell, cellOff) || hit.row.getBoundingClientRect();
+    /* 行単位：論理行の上半分なら【その行の前】、下半分なら【次の行の前】へ（空行はキャレット矩形優先・C-47） */
+    const box = diffLogicalLineRect(hit.cell, cellOff)
+      || diffCaretRectAt(hit.cell, cellOff)
+      || hit.row.getBoundingClientRect();
+    const boxBottom = box.bottom != null ? box.bottom : (box.top + box.height);
     const col = off - lineHeadOffset(full, off);
-    if (y <= (box.top + box.bottom) / 2) {
+    if (y <= (box.top + boxBottom) / 2) {
       const rc = diffCaretRectAt(hit.cell, cellOff - col);
       return { off: off - col, rect: rc || { left: box.left, top: box.top, height: box.height } };
     }
@@ -6306,7 +6603,7 @@
     return {
       off: nl < 0 ? full.length : nl + 1,
       rect: qe ? { left: box.left, top: qe.top + qe.height, height: qe.height }
-               : { left: box.left, top: box.bottom, height: Math.min(box.height, 30) }
+               : { left: box.left, top: boxBottom, height: Math.min(box.height, 30) }
     };
   }
 
@@ -6395,13 +6692,15 @@
     }
     const text = e.dataTransfer.getData("text/plain");
     if (!text) return;
-    if (state.diffMode) { dropIntoDiff(text, e.clientX, e.clientY); return; }
+    /* ★dragover と同じ LINEWISE_MIME で行単位を判定し、外部ドラッグとの不一致を防ぐ（C-47） */
+    const dropTypes = e.dataTransfer.types ? [...e.dataTransfer.types] : [];
+    const lineWise = dropTypes.includes(LINEWISE_MIME);
+    if (state.diffMode) { dropIntoDiff(text, e.clientX, e.clientY, lineWise); return; }
     syncMirrorStyle(); syncMirrorText();
     let off = offsetFromPoint(e.clientX, e.clientY);
     const t = ta();
 
     let ins = text;
-    const lineWise = ins.endsWith("\n");
     /* 行として掴んだ引用は【行境界】へ丸めてから入れる（diff ON と同じ。作者指示 2026-08-14）。
        丸めたので改行を足すのは「原稿の末尾が改行で終わっていない」ときだけ。
        挿入後キャレットは次行の先頭に残る。 */
@@ -6428,16 +6727,17 @@
       const back = keepTop + (off <= keepTop ? ins.length : 0);
       requestAnimationFrame(() => { try { scrollRightToDocOffsetTop(back); } catch (_) {} });
     }
+    const lineCnt = Math.max(1, text.split("\n").length - (text.endsWith("\n") ? 1 : 0));
     toast(lineWise
-      ? (ins.split("\n").length - 1) + "行を挿入しました（改行付き）"
-      : "引用を挿入しました（" + ins.length + "文字）");
+      ? lineCnt + "行を挿入しました（改行付き）"
+      : "引用を挿入しました（" + text.length + "文字）");
   });
 
   /**
    * diff 表示中のドロップ。正本は常に右の原稿（要求仕様 §6）。
    * 表示用 HTML やギャップ DOM には一切書かない。
    */
-  function dropIntoDiff(text, x, y) {
+  function dropIntoDiff(text, x, y, lineWiseArg) {
     if (diffLineComposing) { toast("変換中はドロップできません"); return; }
     if (diffRebuildBusy) return;
     /* 黄枠は左ペインを触った時点の blur で閉じている（＝右ペインからフォーカスが外れたら消える）。
@@ -6447,7 +6747,7 @@
          rebuildDiffView が冒頭で採っているのと同じ手。 */
     if (diffEdit) commitDiffLine({ silent: true, noRebuild: true });
 
-    const lineWise = text.endsWith("\n");
+    const lineWise = lineWiseArg !== undefined ? !!lineWiseArg : text.endsWith("\n");
     const info = diffDropInfoAt(x, y, lineWise);
     hideDropCaret();
     if (!info) { toast("ドロップ位置を特定できませんでした"); return; }
@@ -6476,9 +6776,10 @@
       label: "引用ドロップ",
       opt: {}
     });
+    const lineCnt = Math.max(1, text.split("\n").length - (text.endsWith("\n") ? 1 : 0));
     toast(lineWise
-      ? (ins.split("\n").length - 1) + "行を挿入しました（改行付き）"
-      : "引用を挿入しました（" + ins.length + "文字）");
+      ? lineCnt + "行を挿入しました（改行付き）"
+      : "引用を挿入しました（" + text.length + "文字）");
   }
 
   $("pane-ref").addEventListener("dragover", e => {
@@ -6498,11 +6799,13 @@
     /* ★ハンドルも一緒に取る（5.22）。資料タブを右ペインへ持ってきたあと
        Ctrl+S で【元のファイルに上書き】できるようにするため。
        <input type="file"> ではハンドルが取れないので、ドロップだけの特権。
-       items は非同期で読むと空になるので、先に配列へ写しておく。 */
-    const items = e.dataTransfer.items ? [...e.dataTransfer.items] : [];
+       items は非同期で読むと空になるので、先に kind==="file" だけ配列へ写しておく（C-47）。 */
+    const fileItems = e.dataTransfer.items
+      ? [...e.dataTransfer.items].filter(it => it && it.kind === "file")
+      : [];
     const files = [...e.dataTransfer.files];
     files.forEach((f, i) => {
-      const it = items[i];
+      const it = fileItems[i];
       const hp = (it && it.getAsFileSystemHandle) ? it.getAsFileSystemHandle() : Promise.resolve(null);
       Promise.resolve(hp).catch(() => null).then(h => {
         readFile(f, (n, t) => {
@@ -6531,10 +6834,9 @@
   let imeFlushTimer = null;
   let imeWatchdog = null;
   let headerStatsTimer = null;
-  const isImeInputType = it => !!it && (
-    it === "insertCompositionText" || it === "deleteCompositionText"
-    || it === "insertFromComposition" || it === "deleteByComposition"
-  );
+  const isImeActiveInputType = it => it === "insertCompositionText" || it === "deleteCompositionText";
+  const isImeCommitInputType = it => it === "insertFromComposition" || it === "deleteByComposition";
+  const isImeInputType = it => !!it && (isImeActiveInputType(it) || isImeCommitInputType(it));
   function armImeWatchdog() {
     /* compositionend が来ない環境用。変換セッションが切れたあとにだけ後始末 */
     clearTimeout(imeWatchdog);
@@ -6543,14 +6845,18 @@
       if (!composing) return;
       composing = false;
       scheduleImeFlush();
+      scheduleWindowFix();
+      scheduleHeadRepaint();
     }, 2500);
   }
   function onEdit(skipSearch, ev) {
     /* IME 変換中は input が候補のたびに何十回も飛ぶ。
        10万字文末だと行桁・overlay・diff 予約だけで変換が固まるので、確定まで触らない。 */
-    if (composing || (ev && (ev.isComposing || isImeInputType(ev.inputType)))) return;
-    /* compositionend 直後の追撃 input は flush 済み／予定 */
-    if (imeQuietUntil && performance.now() < imeQuietUntil) return;
+    if (composing || (ev && (ev.isComposing || isImeActiveInputType(ev.inputType)))) return;
+    /* ★compositionend 直後のブラウザ追撃 input（inputType が確定系または空）だけを抑止する（C-14）。
+       通常の打鍵・Backspace・置換・ルビ・ドロップ（ev なし／通常 inputType）は絶対に止めない。 */
+    if (ev && imeQuietUntil && performance.now() < imeQuietUntil
+        && (!ev.inputType || isImeCommitInputType(ev.inputType))) return;
     state.dirty = true;
     updateHeader({ statsDelay: true });
     /* 検索語が空なら findAll／ヒット層／右MM を入力経路で触らない。
@@ -6558,9 +6864,10 @@
     if (!skipSearch) {
       const q = $("ed-q").value;
       if (!q) {
-        if (state.edHits.length || state.edHitsSrc != null) {
+        if (state.edHits.length || state.edHitsSrc != null || state.edHitsQuery) {
           state.edHits = [];
           state.edHitsSrc = null;
+          state.edHitsQuery = "";
           state.edIdx = -1;
           updateCount("ed");
         }
@@ -6594,6 +6901,8 @@
       scheduleImeFlush();
       return;
     }
+    /* 右ペイン検索欄に語があれば、確定後の本文で検索を最新化する（C-14 / C-15） */
+    if ($("ed-q").value) scheduleEdSearch(true);
     /* 自動保存だけ予約（本体の value 読みは autoSave 内・停止後） */
     clearTimeout(saveTimer);
     if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
@@ -6623,10 +6932,6 @@
       const d = ev.data;
       return !!(d && d.indexOf("\n") >= 0);
     }
-    if (it === "insertLineBreak" || it === "insertParagraph") return true;
-    if (it === "insertFromPaste" || it === "insertFromDrop" || it === "insertReplacementText") return true;
-    if (it.indexOf("delete") === 0) return true;
-    if (it === "historyUndo" || it === "historyRedo") return true;
     return true;
   }
   /* ★本文編集でヒットを数え直す経路（下の 6449 相当）と、右検索欄の打鍵（5.4G）で
@@ -6635,18 +6940,28 @@
   let edSearchTimer = null, edSearchKeep = false;
   function cancelEdSearch() { clearTimeout(edSearchTimer); edSearchTimer = null; }
   function scheduleEdSearch(keepIdx) {
-    cancelEdSearch(); edSearchKeep = !!keepIdx;   /* ★flush が keepIdx を落とさないように控える */
-    if (!$("ed-q").value) { runEdSearch(keepIdx); return; }  /* ★空は待たない。理由は scheduleRefSearch */
+    const hadTimer = edSearchTimer !== null;
+    cancelEdSearch();
+    /* ★検索語変更による keepIdx=false 予約を、直後の本文編集（keepIdx=true）で上書きしない（C-15） */
+    edSearchKeep = keepIdx ? (hadTimer ? edSearchKeep : true) : false;
+    if (!$("ed-q").value) { runEdSearch(edSearchKeep); return; }  /* ★空は待たない。理由は scheduleRefSearch */
+    const keep = edSearchKeep;
     edSearchTimer = setTimeout(() => {
       edSearchTimer = null;
-      runEdSearch(keepIdx);
+      runEdSearch(keep);
     }, SEARCH_DELAY_MS);
   }
-  /** 予約が残っていれば先に走らせる。走らせたら true（Enter・▲▼ 用。5.4G） */
+  /** 予約が残っていれば（または検索語・本文が未反映なら）先に走らせる。走らせたら true（Enter・▲▼ 用。5.4G / C-15） */
   function flushEdSearch() {
-    if (edSearchTimer === null) return false;
-    const keep = edSearchKeep;
-    cancelEdSearch(); runEdSearch(keep); return true;
+    if (edSearchTimer !== null) {
+      const keep = edSearchKeep;
+      cancelEdSearch(); runEdSearch(keep); return true;
+    }
+    if (edSearchStale()) {
+      runEdSearch(state.edHitsQuery === $("ed-q").value);
+      return true;
+    }
+    return false;
   }
   /* 自動保存の状態はトーストではなく、ツールバーの空き領域に出したままにする（5.8）。
      本文の上に何も重ならないので、書いている最中でも視界を邪魔しない。
@@ -6734,7 +7049,8 @@
   /* LS 本文と IDB handle の世代。fire-and-forget の完了順逆転を検出する（5.8D）。
      ★handle は IDB のトップレベルに置く。{ gen, handle } に包むと Mac Chrome で
        structured clone に失敗し、復元後 Cmd+S が download 連発になる。 */
-  let draftHandleGen = 0;
+  /* セッション跨ぎで世代番号が衝突しないよう起動時刻ベースで採番する（C-01） */
+  let draftHandleGen = Date.now() * 1000;
   let draftHandleSnap = null;
   let draftHandleBusy = false;
   let draftHandleWanted = false;
@@ -6754,6 +7070,7 @@
       st.put(gen, IDB_GEN_KEY);
       tx.oncomplete = () => finish(true);
       tx.onerror = () => finish(null);
+      tx.onabort = () => finish(null);
     }).catch(() => {}).then(() => {
       draftHandleBusy = false;
       if (draftHandleWanted || gen !== draftHandleGen) {
@@ -6784,6 +7101,7 @@
           catch (e) { finish(null, e); }
         };
         open.onerror = () => resolve(null);
+        open.onblocked = () => resolve(null);
       } catch (_) { resolve(null); }
     });
   }
@@ -6801,9 +7119,10 @@
       const qg = st.get(IDB_GEN_KEY);
       tx.oncomplete = () => finish({ rec: qh.result, gen: qg.result });
       tx.onerror = () => finish(null);
+      tx.onabort = () => finish(null);
     }).catch(() => null);
   }
-  /** LS の handleGen と IDB の世代が両方あり食い違うときだけ疑う。
+  /** LS の handleGen と IDB の世代が両方あり食い違うとき、またはファイル名が違うときは採用しない。
    *  自動保存は LS が先・IDB が後なので、リロードが速いと LS だけ新しい。
    *  ファイル名が一致するハンドルは同じ保存先として採用（［新規］は無題.txt で旧名と不一致）。 */
   function fileHandleFromDraft(loaded, lsGen, lsName) {
@@ -6819,11 +7138,12 @@
       idbGen = rec.gen != null ? rec.gen : loaded.gen;
     }
     if (!h || typeof h.getFile !== "function") return null;
+    const a = String(lsName || "").replace(/^.*[/\\]/, "");
+    const b = String(h.name || "").replace(/^.*[/\\]/, "");
+    if (a && b && a !== b) return null;
     const lsN = (lsGen == null || lsGen === "") ? null : Number(lsGen);
     const idbN = (idbGen == null || idbGen === "") ? null : Number(idbGen);
     if (lsN != null && !isNaN(lsN) && idbN != null && !isNaN(idbN) && lsN !== idbN) {
-      const a = String(lsName || "").replace(/^.*[/\\]/, "");
-      const b = String(h.name || "").replace(/^.*[/\\]/, "");
       if (!a || !b || a !== b) return null;
     }
     return h;
@@ -6872,6 +7192,7 @@
       const t = ta();
       /* Ctrl+Z で読み込みを取り消せるように、読む前の状態を控える（5.15.3）。
          本文の差し替えは value 代入。execCommand は 12万字で 10 秒かかる（構築仕様書 5.15.3）。 */
+      if (state.diffMode) hideDiffLineEd();
       markUndo({ text: docText(), name: state.fileName, handle: state.fileHandle,
                  origin: state.origin, dirty: state.dirty, fileSaved: state.fileSaved, prevTabId: null,
                  label: "ファイルの読み込み" });
@@ -6929,65 +7250,79 @@
   /** 資料タブを右ペインへ持ってきて、いまの原稿を資料タブへ退避する（5.22）。
    *  ★入れ替える前に原稿を必ずファイルへ保存する。保存できなければ入れ替えない
    *    ——左ペインはブラウザ保存を持たないので、ここで宙ぶらりんにすると失う。 */
+  let swappingRefTab = false;
   async function editRefTab(id) {
+    if (swappingRefTab) return;
     const t = state.tabs.find(x => x.id === id);
     if (!t || t.kind) return;                     // システムタブ（初期／変更）は対象外
-    /* ★同一ファイルでも入れ替え可（5.22E 撤回）。
-       入れ替え後に右の本文がディスク最新より古ければ、外部更新と同じ ⚠ を出す。 */
-    if (!await saveManuscriptToFile()) {
-      toast("原稿を保存できなかったので入れ替えていません。保存してからもう一度お試しください", 7000);
-      return;
+    swappingRefTab = true;
+    try {
+      if (state.diffMode) {
+        commitDiffLine({ silent: true, noRebuild: true });
+        hideDiffLineEd();
+      }
+      /* ★同一ファイルでも入れ替え可（5.22E 撤回）。
+         入れ替え後に右の本文がディスク最新より古ければ、外部更新と同じ ⚠ を出す。 */
+      if (!await saveManuscriptToFile()) {
+        toast("原稿を保存できなかったので入れ替えていません。保存してからもう一度お試しください", 7000);
+        return;
+      }
+      if (!state.tabs.includes(t)) return;        // 保存待ち中にタブが閉じられた
+      const srcName = t.name, srcText = t.text, srcHandle = t.handle || null, srcScroll = t.scroll || 0;
+      const srcSaved = !!t.fileSaved;
+      /* ★名前とハンドルは【保存が済んだあと】に読むこと。
+         ［名前を付けて保存］を通ったときは、ここで新しい名前とハンドルになっている。 */
+      const myName = state.fileName || "無題.txt", myText = docText(), myHandle = state.fileHandle || null;
+      /* ★「入れ替え」なので、そのタブの中身を【その場で】いまの原稿に差し替える（5.22B）。
+         ★却下：stashPrevEdit（［新規］の退避）を流用する。
+           あれは常に「前の編集」という名前になり、しかも 1 枚を上書きする仕組みなので、
+           元のファイル名もハンドルも失われる。二回入れ替えても元に戻らない
+           （作者報告：「前の編集」に入ってその後の挙動がおかしくなる）。
+         ★却下：元タブを閉じて新しいタブを足す。
+           タブの位置と枚数が変わるうえ、Ctrl+Z で元タブが戻らない。
+         その場で交換すれば、名前・本文・ハンドル・位置・枚数がすべて対称に入れ替わるので、
+         【二回押せば完全に元の状態へ戻る】。 */
+      markUndo({ text: myText, name: myName, handle: myHandle,
+                 origin: { text: state.origin.text, name: state.origin.name },
+                 dirty: state.dirty, fileSaved: state.fileSaved, prevTabId: null,
+                 swapTabId: t.id, swapTabName: srcName, swapTabText: srcText,
+                 swapTabHandle: srcHandle, swapTabScroll: srcScroll, swapTabSaved: srcSaved,
+                 label: "資料と原稿の入れ替え" });
+      /* 左（そのタブ）← いまの原稿 */
+      t.name = myName;
+      t.text = myText;
+      t.handle = myHandle;
+      t.heads = null; t.scroll = 0;
+      t.prevEdit = false;
+      /* ★左へ渡す本文は、直前の saveManuscriptToFile() でファイルに書いてある。
+         左ペインはブラウザ保存を持たないので、この印が対称に移らないと、
+         次の入れ替えで「保存済み」と誤判定して失う。 */
+      t.fileSaved = true;
+      t.note = "右ペインから入れ替えた本文";
+      /* 右 ← 資料 */
+      if (state.diffMode) hideDiffLineEd();
+      setWholeDoc(srcText);
+      state.fileName = srcName;
+      state.fileHandle = srcHandle;               // ドロップで開いた資料なら Ctrl+S で上書きできる
+      state.dirty = false;
+      state.fileSaved = srcSaved;                 // 資料がファイル由来なら保存済み扱い（5.22D）
+      setDocSel(0, 0); rScroll().scrollTop = 0; state.caret = 0;
+      setOrigin(srcText, srcName);                // 持ってきた時点を「初期」にする
+      state.activeTab = t.id; state.refIdx = -1;
+      renderTabs(); runRefSearch();
+      if (!state.diffMode) restoreScroll();
+      updateHeader(); runEdSearch(); refreshOverlay(); drawAll();
+      /* ★基準は「いま右に載せた本文」。ディスクが新しければ同じ ⚠（5.9E / 5.22E'） */
+      stampFromText(srcText, srcName);
+      await armFileWatch();
+      persistDraftHandle(state.fileHandle);
+      /* ★トーストは短く。Ctrl+S の案内は冗長なので出さない（1.3.2）
+         古さ警告（warnIfEditorBehindDisk）は【このあと】——先に出すと入れ替えトーストに上書きされる。 */
+      toast("「" + srcName + "」と「" + myName + "」を入れ替えました ／ もう一度押すと戻ります", 6000);
+      await warnIfEditorBehindDisk(srcText, srcHandle, srcName);
+    } finally {
+      swappingRefTab = false;
     }
-    const srcName = t.name, srcText = t.text, srcHandle = t.handle || null, srcScroll = t.scroll || 0;
-    const srcSaved = !!t.fileSaved;
-    /* ★名前とハンドルは【保存が済んだあと】に読むこと。
-       ［名前を付けて保存］を通ったときは、ここで新しい名前とハンドルになっている。 */
-    const myName = state.fileName || "無題.txt", myText = docText(), myHandle = state.fileHandle || null;
-    /* ★「入れ替え」なので、そのタブの中身を【その場で】いまの原稿に差し替える（5.22B）。
-       ★却下：stashPrevEdit（［新規］の退避）を流用する。
-         あれは常に「前の編集」という名前になり、しかも 1 枚を上書きする仕組みなので、
-         元のファイル名もハンドルも失われる。二回入れ替えても元に戻らない
-         （作者報告：「前の編集」に入ってその後の挙動がおかしくなる）。
-       ★却下：元タブを閉じて新しいタブを足す。
-         タブの位置と枚数が変わるうえ、Ctrl+Z で元タブが戻らない。
-       その場で交換すれば、名前・本文・ハンドル・位置・枚数がすべて対称に入れ替わるので、
-       【二回押せば完全に元の状態へ戻る】。 */
-    markUndo({ text: myText, name: myName, handle: myHandle,
-               origin: { text: state.origin.text, name: state.origin.name },
-               dirty: state.dirty, fileSaved: state.fileSaved, prevTabId: null,
-               swapTabId: t.id, swapTabName: srcName, swapTabText: srcText,
-               swapTabHandle: srcHandle, swapTabScroll: srcScroll, swapTabSaved: srcSaved,
-               label: "資料と原稿の入れ替え" });
-    /* 左（そのタブ）← いまの原稿 */
-    t.name = myName;
-    t.text = myText;
-    t.handle = myHandle;
-    t.heads = null; t.scroll = 0;
-    t.prevEdit = false;
-    /* ★左へ渡す本文は、直前の saveManuscriptToFile() でファイルに書いてある。
-       左ペインはブラウザ保存を持たないので、この印が対称に移らないと、
-       次の入れ替えで「保存済み」と誤判定して失う。 */
-    t.fileSaved = true;
-    t.note = "右ペインから入れ替えた本文";
-    /* 右 ← 資料 */
-    setWholeDoc(srcText);
-    state.fileName = srcName;
-    state.fileHandle = srcHandle;                 // ドロップで開いた資料なら Ctrl+S で上書きできる
-    state.dirty = false;
-    state.fileSaved = srcSaved;                   // 資料がファイル由来なら保存済み扱い（5.22D）
-    setDocSel(0, 0); rScroll().scrollTop = 0; state.caret = 0;
-    setOrigin(srcText, srcName);                  // 持ってきた時点を「初期」にする
-    setActiveTab(t.id);                           // 見ていたタブのまま（中身が入れ替わっている）
-    renderTabs(); renderRef(); restoreScroll();
-    updateHeader(); runEdSearch(); refreshOverlay(); drawAll();
-    /* ★基準は「いま右に載せた本文」。ディスクが新しければ同じ ⚠（5.9E / 5.22E'） */
-    stampFromText(srcText, srcName);
-    await armFileWatch();
-    persistDraftHandle(state.fileHandle);
-    /* ★トーストは短く。Ctrl+S の案内は冗長なので出さない（1.3.2）
-       古さ警告（warnIfEditorBehindDisk）は【このあと】——先に出すと入れ替えトーストに上書きされる。 */
-    toast("「" + srcName + "」と「" + myName + "」を入れ替えました ／ もう一度押すと戻ります", 6000);
-    await warnIfEditorBehindDisk(srcText, srcHandle, srcName);
   }
 
   /** 右ペインの本文が、handle のディスク最新より古ければ外部更新と同じ警告（5.22E'）。
@@ -6996,9 +7331,9 @@
     if (!allowOverwriteUI() || !handle || typeof handle.getFile !== "function") return;
     try {
       const snap = await snapshotHandle(handle);
-      if (!snap) return;
+      if (!snap || handle !== state.fileHandle) return;
       const ed = String(editorText == null ? "" : editorText).replace(/\r\n?/g, "\n");
-      if (snap.sig === textSig(ed)) {
+      if (snap.sig === textSigFromRaw(ed)) {
         /* 一致：ディスク＝本文。stamp をディスク側に揃えておく */
         fileStamp = snap;
         fileStale = false;
@@ -7025,7 +7360,10 @@
   /** ［ファイルを開く］系の確認ダイアログを出す。
    *  ★dirty かどうかに関わらず出す。ファイル起動の許可要求（5.21）は
    *    まっさらな状態でも出す必要があるため、confirmOverwrite から切り出した。 */
+  let openDlgClose = null;
   function showOpenDialog(info, fn, opt) {
+    /* ★二重呼び出し時に前回の capture Escape リスナを必ず剥がす（C-43） */
+    if (openDlgClose) openDlgClose();
     if (!openDlgDefault) openDlgDefault = {
       title: $("open-title").textContent, sub: $("open-sub").innerHTML, ok: $("btn-open-ok").textContent
     };
@@ -7040,8 +7378,10 @@
     const close = () => {
       $("overlay-open").classList.remove("show");
       document.removeEventListener("keydown", onKey, true);
+      if (openDlgClose === close) openDlgClose = null;
     };
     const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    openDlgClose = close;
     document.addEventListener("keydown", onKey, true);
     $("btn-open-cancel").onclick = close;
     $("btn-open-ok").onclick = () => { close(); fn(); };
@@ -7091,11 +7431,32 @@
       if (markedText !== null) { toast("これ以上戻せません"); return true; }
       return false;
     }
-    const p = undoMarks.pop();
+    /* ★winSnap が現在と同一本文なら 1 手目が空振りしないようスキップ（C-37） */
+    let p = null;
+    const curDoc = docText();
+    while (undoMarks.length) {
+      const cand = undoMarks.pop();
+      if (cand.winSnap && cand.text === curDoc) continue;
+      p = cand;
+      break;
+    }
+    if (!p) {
+      if (markedText !== null) { toast("これ以上戻せません"); return true; }
+      return false;
+    }
     const t = ta();
-    /* 「前の編集」は本物の原稿が戻れば用済み。残すと同じ本文のタブが2枚並ぶ。
-       閉じたことにはしない（state.closed には積まない）＝ ↩ の履歴を汚さない。 */
-    if (p.prevTabId) {
+    /* 「前の編集」または［新規］で退避した保存ファイルタブを戻す。
+       残すと同じ本文のタブが2枚並ぶ。閉じたことにはしない＝ ↩ の履歴を汚さない。 */
+    if (p.prevTabRestore) {
+      const pr = p.prevTabRestore;
+      const tb = state.tabs.find(x => x.id === pr.id);
+      if (tb) {
+        tb.name = pr.name; tb.text = pr.text; tb.handle = pr.handle || null;
+        tb.scroll = pr.scroll || 0; tb.fileSaved = !!pr.fileSaved;
+        tb.prevEdit = !!pr.prevEdit; tb.note = pr.note || ""; tb.heads = null;
+        renderTabs();
+      }
+    } else if (p.prevTabId) {
       const i = state.tabs.findIndex(x => x.id === p.prevTabId);
       if (i >= 0) {
         const wasActive = state.activeTab === p.prevTabId;
@@ -7120,6 +7481,7 @@
       }
       renderTabs();
     }
+    if (state.diffMode) hideDiffLineEd();
     setWholeDoc(p.text);
     state.fileName = p.name; state.fileHandle = p.handle; state.dirty = p.dirty;
     /* ★古い控え（fileSaved を持たない）は「保存済みか分からない」＝安全側の false。
@@ -7136,7 +7498,6 @@
     }
     setOrigin(p.origin.text, p.origin.name);
     if (state.diffMode) {
-      hideDiffLineEd();
       rebuildDiffView();
     } else {
       renderRef(); restoreScroll();
@@ -7144,34 +7505,71 @@
     }
     updateHeader(); runEdSearch();
     rememberFileStamp(state.fileHandle);          // Ctrl+Z でハンドルが変わったら監視も付け直す（5.9E）
+    persistDraftHandle(state.fileHandle);         // 下書き側ハンドルも同期（C-37）
+    clearTimeout(saveTimer);
+    if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
     toast((p.label || "直前の操作") + "を取り消しました（「" + p.name + "」に戻しました）");
     return true;
   }
 
-  /** ［新規］で捨てられる【右ペインの原稿】を、ふつうの資料タブとして左に残す（5.15.2）。
-   *  ★システムタブにはしない（閉じられないタブが増えると資料を並べる場所が痩せる）。
-   *  ★［新規］を続けて押しても増やさない（1枚を上書きする）。 */
+  /** ［新規］で捨てられる【右ペインの原稿】を、ふつうの資料タブとして左に残す（5.15.2 / U-03）。
+   *  ★右ペインが保存済みなら、その保存ファイル（ファイル名・handle・fileSaved=true）として残す。
+   *    未保存なら従来どおり「前の編集」タブ（1枚を上書き・fileSaved=false）として残す。
+   *  ★システムタブにはしない（閉じられないタブが増えると資料を並べる場所が痩せる）。 */
   const PREV_EDIT_TAB = "前の編集";
-  function stashPrevEdit(text, name) {
+  function stashPrevEdit(text, name, handle) {
     if (!text) return null;                       // 空の原稿は残す意味がない
+    const saved = !state.dirty && !!state.fileSaved;
+    if (saved) {
+      const tabName = (handle && handle.name) || name || "無題.txt";
+      let t = state.tabs.find(x => !x.kind && !x.prevEdit && (
+        (handle && x.handle === handle) || (!handle && x.name === tabName)
+      ));
+      let restore = null;
+      if (t) {
+        restore = {
+          id: t.id, name: t.name, text: t.text, handle: t.handle || null,
+          scroll: t.scroll || 0, fileSaved: !!t.fileSaved, prevEdit: !!t.prevEdit, note: t.note || ""
+        };
+        t.name = tabName; t.text = text; t.heads = null; t.scroll = 0;
+      } else {
+        t = addTab(tabName, text, false, 0, null);
+      }
+      t.handle = handle || null;
+      t.fileSaved = true;
+      t.prevEdit = false;
+      t.note = "「" + tabName + "」（［新規］を押す直前の保存済み原稿）";
+      renderTabs();
+      return { tab: t, restore: restore };
+    }
     /* ↩ で復元したタブは prevEdit の印を失っているので、名前でも拾う。
        拾えないと［新規］のたびに同名タブが増える。 */
     let t = state.tabs.find(x => !x.kind && (x.prevEdit || x.name === PREV_EDIT_TAB));
-    if (t) { t.text = text; t.heads = null; t.scroll = 0; }
-    else { t = addTab(PREV_EDIT_TAB, text, false, 0, null); }
-    /* ★退避した本文がディスクにあるかは［新規］の確認ダイアログ側の判断（5.22D）。
-       使い回したタブの古い印を必ず上書きすること。 */
-    t.fileSaved = !!state.fileSaved;
+    let restore = null;
+    if (t) {
+      restore = {
+        id: t.id, name: t.name, text: t.text, handle: t.handle || null,
+        scroll: t.scroll || 0, fileSaved: !!t.fileSaved, prevEdit: !!t.prevEdit, note: t.note || ""
+      };
+      t.text = text; t.heads = null; t.scroll = 0;
+    } else {
+      t = addTab(PREV_EDIT_TAB, text, false, 0, null);
+    }
+    /* ★未保存原稿の退避なので fileSaved は必ず false（C-02）。handle も持たせない。 */
+    t.handle = null;
+    t.fileSaved = false;
     t.prevEdit = true;
     t.note = "「" + (name || "無題.txt") + "」の本文（［新規］を押す直前の右ペイン）";
     renderTabs();
-    return t;
+    return { tab: t, restore: restore };
   }
 
   function newDoc() {
-    const t = ta(), eb = body();
+    const t = ta();
+    if (state.diffMode) hideDiffLineEd();
     // 捨てる前の【右ペインの原稿】を資料タブに退避する
-    const prevTab = stashPrevEdit(docText(), state.fileName);
+    const prev = stashPrevEdit(docText(), state.fileName, state.fileHandle);
+    const prevTab = prev ? prev.tab : null;
     /* ★左ペインを守る（5.15.2）。ORIGIN を空にするとシステムタブの中身も空になり、
        資料タブを持っているのに「資料を読み込んでください」と出てしまう。資料タブへ逃がす。
        資料が1枚も無いときは本当に空なのでヒントが出るのが正しい。 */
@@ -7185,17 +7583,19 @@
     const marked = docLen() !== 0;
     if (marked) markUndo({ text: docText(), name: state.fileName, handle: state.fileHandle,
                            origin: state.origin, dirty: state.dirty, fileSaved: state.fileSaved,
-                           prevTabId: prevTab ? prevTab.id : null, label: "［新規］" });
+                           prevTabId: (prev && !prev.restore && prevTab) ? prevTab.id : null,
+                           prevTabRestore: prev ? prev.restore : null,
+                           label: "［新規］" });
     dimHold = true;                        // 直後のフォーカスでガイドを薄くしない
     setWholeDoc("");
     state.fileName = "無題.txt";
     state.fileHandle = null;               // 保存先も引き継がない（＝上書き保存はダイアログに戻る）
     state.dirty = false;
-    state.fileSaved = true;                // 空の新規はファイルへ書き出すものが無い（5.22D）
+    state.fileSaved = false;               // 未保存の新規（空なので unsavedRisk/needsFileSave は false。C-02）
     clearFileWatch();                      // 監視対象が消えた（5.9E）
     persistDraftHandle(null);              // 下書き側の旧ハンドルも捨てる（5.8D）
     t.focus();
-    t.setSelectionRange(0, 0); eb.scrollTop = 0; state.caret = 0;
+    t.setSelectionRange(0, 0); rScroll().scrollTop = 0; state.caret = 0;
     setOrigin("", state.fileName);         // 「初期」も空に戻す（差分が前の原稿を指さないように）
     updateHeader(); runEdSearch(); refreshOverlay();
     toast(marked ? "新規作成しました（Ctrl+Z で元に戻せます）" : "新規作成しました");
@@ -7229,6 +7629,10 @@
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           try {
+            if (state.diffMode) {
+              commitDiffLine({ silent: true, noRebuild: true });
+              hideDiffLineEd();
+            }
             const t = ta();
             let ins = text;
             const off = docSelStart();                  // 選択があっても消さず、キャレット位置に入れる
@@ -7244,11 +7648,22 @@
                        scroll: rScrollTopDoc(), caret: off });
             setWholeDoc(src.slice(0, off) + ins + src.slice(off));
             const at = off + ins.length;                // 挿したかたまりの直後（execCommand と同じ位置）
-            t.focus(); setDocSel(at, at);
-            onEdit();                                  // dirty・検索・オーバーレイ・変更タブをまとめて更新
-            /* ★execCommand はキャレットを自動で画面内に寄せていた。value 代入では寄らない。
-               rectForOffset はミラー経由なので、先に本文を同期する（rAF を待たない）。 */
-            syncMirrorStyle(); syncMirrorText(); scrollToOffset(at);
+            if (state.diffMode) {
+              state.caret = at;
+              pendingDiffAlignOff = at;
+              state.dirty = true;
+              updateHeader();
+              runEdSearch();
+              clearTimeout(saveTimer);
+              if (!autosavePaused) saveTimer = setTimeout(autoSave, AUTOSAVE_MS);
+              rebuildDiffView();
+            } else {
+              t.focus(); setDocSel(at, at);
+              onEdit();                                  // dirty・検索・オーバーレイ・変更タブをまとめて更新
+              /* ★execCommand はキャレットを自動で画面内に寄せていた。value 代入では寄らない。
+                 rectForOffset はミラー経由なので、先に本文を同期する（rAF を待たない）。 */
+              syncMirrorStyle(); syncMirrorText(); syncEditLayersScroll(); scrollToOffset(at);
+            }
             toast("「" + name + "」を挿入しました（" + text.length.toLocaleString() + "文字）");
           } catch (err) {
             /* 失敗しても「読み込み中…」が 2 分残らないようにする */
@@ -7292,7 +7707,7 @@
       名前を変えたいときは Cmd+Shift+S / saveAsTxt。 */
   async function saveOverwrite() {
     if (state.diffMode) try { flushDiffLineToCache(); } catch (_) {}
-    if (preferShareFirst()) { saveShareDirect(); return; }
+    if (preferShareFirst()) { await saveShareDirect(); return; }
     if (!allowOverwriteUI() || !state.fileHandle) {
       const text = withEol(docText());
       const name = sanitizeSaveName(state.fileName || "無題.txt", "無題.txt");
@@ -7301,45 +7716,60 @@
       await exportTxt(text, name, false);
       return;
     }
+    const targetHandle = state.fileHandle;
     /* ★外部更新を検知しているあいだは黙って上書きしない（5.9E）。
        ディスク側の変更を消してしまう。［最新を読み直す］か［名前を付けて保存］へ誘導。 */
     if (fileStale) {
       await checkFileExternal({ silent: true });
+      if (targetHandle !== state.fileHandle) return;
       if (fileStale) {
         toast("ファイルが外部で更新されています。［最新を読み直す］か［名前を付けて保存］を使ってください", 8000);
         renderFileStale();
         return;
       }
     }
-    const text = withEol(docText());
     try {
-      if (!await ensureWritable(state.fileHandle)) {
+      if (!await ensureWritable(targetHandle)) {
         toast("上書きの許可が得られませんでした。［名前を付けて保存］を使ってください");
         return;
       }
-      /* 保存直前にもう一度ディスクを見る（ポーリングの隙間を埋める） */
-      await checkFileExternal({ silent: true });
+      if (targetHandle !== state.fileHandle) return;
+      /* 保存直前にもう一度ディスクを見る（ポーリングの隙間を埋める。ignore 窓内でも強制確認） */
+      await checkFileExternal({ silent: true, force: true });
+      if (targetHandle !== state.fileHandle) return;
       if (fileStale) {
         toast("ファイルが外部で更新されています。［最新を読み直す］か［名前を付けて保存］を使ってください", 8000);
         renderFileStale();
         return;
       }
+      const rawDoc = docText();
+      const text = withEol(rawDoc);
+      fileSaving = true;
+      fileStampVer++;
+      clearTimeout(saveTimer);
+      saveTimer = null;
       ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
-      const w = await state.fileHandle.createWritable();
-      await w.write(new Blob([text], { type: "text/plain;charset=utf-8" }));
-      await w.close();
-      ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
-      state.fileName = state.fileHandle.name;
-      state.dirty = false; state.fileSaved = true; updateHeader();
-      /* ★保存直後は getFile の mtime が遅れうるので、書いた本文で stamp する */
-      stampFromText(docText(), state.fileHandle.name);
-      await armFileWatch();
-      persistDraftHandle(state.fileHandle);
-      toast("「" + state.fileHandle.name + "」に上書き保存しました");
+      try {
+        const w = await targetHandle.createWritable();
+        await w.write(new Blob([text], { type: "text/plain;charset=utf-8" }));
+        await w.close();
+      } finally {
+        ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
+        fileSaving = false;
+      }
+      state.fileName = targetHandle.name;
+      state.dirty = false; state.fileSaved = true;
+      if (docText() !== rawDoc) state.dirty = true;
+      updateHeader();
+      /* ★保存直後は getFile の mtime が遅れうるので、実際に書いた本文で stamp する（U-02） */
+      stampFromText(rawDoc, targetHandle.name);
+      await armFileWatch({ skipImmediate: true });
+      persistDraftHandle(targetHandle);
+      toast("「" + targetHandle.name + "」に上書き保存しました");
     } catch (err) {
       if (err && err.name === "AbortError") return;
       toast("上書きできませんでした（" + (err && err.name || "不明") + "）。［名前を付けて保存］に切り替えます");
-      saveAsTxt();
+      await saveAsTxt();
     }
   }
 
@@ -7362,13 +7792,15 @@
   let fileStale = false;
   let fileWatchTimer = null;
   let fileCheckBusy = false;
+  let fileSaving = false;        // 自分の保存書き込み中（Observer / ポーリングを遮断・U-02）
+  let fileStampVer = 0;          // 非同期 checkFileExternal の世代照合（古い snap を捨てる・U-02/C-32）
   let fileObserver = null;
   let fileObservedOn = null;     // いま observe している handle 参照
   let fileWatchIgnoreUntil = 0;  // 自分の保存由来の Observer を無視する期限
   let fileWatchGen = 0;          // arm の世代（古い callback を捨てる）
   const FILE_WATCH_MS = 1500;
   const FILE_SIG_CAP = 1200000;
-  const FILE_WATCH_IGNORE_MS = 1800; // 自分の write〜close 前後
+  const FILE_WATCH_IGNORE_MS = 3000; // 自分の write〜close 前後（OS/同期遅延の吸収・U-02）
 
   function canWatchFile() {
     return allowOverwriteUI() && !!state.fileHandle;
@@ -7400,10 +7832,11 @@
   }
   function stampFromText(text, name) {
     const t = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+    fileStampVer++;
     fileStamp = {
       mtime: Date.now(),
       size: new Blob([withEol(t)]).size,
-      sig: textSig(t),
+      sig: textSigFromRaw(t),
       name: name || state.fileName || ""
     };
     fileStale = false;
@@ -7415,7 +7848,10 @@
     fileWatchIgnoreUntil = Math.max(fileWatchIgnoreUntil, Date.now() + d);
   }
   async function rememberFileStamp(h) {
-    fileStamp = h ? await snapshotHandle(h) : null;
+    const ver = ++fileStampVer;
+    const snap = h ? await snapshotHandle(h) : null;
+    if (ver !== fileStampVer || h !== state.fileHandle) return;
+    fileStamp = snap;
     fileStale = false;
     renderFileStale();
     await armFileWatch();
@@ -7432,6 +7868,7 @@
   function clearFileWatch() {
     fileStamp = null;
     fileStale = false;
+    fileStampVer++;
     fileWatchGen++;
     if (fileWatchTimer) { clearInterval(fileWatchTimer); fileWatchTimer = null; }
     stopFileObserver();
@@ -7440,7 +7877,7 @@
   /** Observer 1 件でも来たら外部変更とみなす（getFile で打ち消さない） */
   function onFileObserverRecords(records, gen) {
     if (gen !== fileWatchGen) return;
-    if (!canWatchFile()) return;
+    if (!canWatchFile() || fileSaving) return;
     if (Date.now() < fileWatchIgnoreUntil) return;
     if (!records || !records.length) return;
     let hit = false;
@@ -7458,7 +7895,7 @@
       name: (state.fileHandle && state.fileHandle.name) || state.fileName || "ファイル"
     }, false);
   }
-  async function armFileWatch() {
+  async function armFileWatch(opts) {
     if (!canWatchFile()) {
       if (fileWatchTimer) { clearInterval(fileWatchTimer); fileWatchTimer = null; }
       stopFileObserver();
@@ -7470,13 +7907,14 @@
     /* 読み取り権限が prompt のままだと Observer が黙って死ぬことがある（復元直後） */
     try {
       if (h && typeof h.queryPermission === "function") {
-        let st = "granted";
-        try { st = await h.queryPermission({ mode: "read" }); } catch (_) {}
-        if (st !== "granted") {
-          try { st = await h.queryPermission({ mode: "readwrite" }); } catch (_) {}
+        let perm = "granted";
+        try { perm = await h.queryPermission({ mode: "read" }); } catch (_) {}
+        if (perm !== "granted") {
+          try { await h.queryPermission({ mode: "readwrite" }); } catch (_) {}
         }
       }
     } catch (_) {}
+    if (h !== state.fileHandle) return;
 
     /* Observer：handle が変わったときだけ付け直す。
        ★保存のたびに gen を上げると、既存 Observer の callback が全捨てになるので禁止。 */
@@ -7504,7 +7942,9 @@
     if (fileWatchTimer) { clearInterval(fileWatchTimer); fileWatchTimer = null; }
     const pollGen = fileWatchGen;
     fileWatchTimer = setInterval(() => { checkFileExternal(); }, FILE_WATCH_MS);
-    setTimeout(() => { if (pollGen === fileWatchGen) checkFileExternal({ silent: true }); }, 300);
+    if (!(opts && opts.skipImmediate)) {
+      setTimeout(() => { if (pollGen === fileWatchGen) checkFileExternal({ silent: true }); }, 300);
+    }
   }
   function renderFileStale() {
     const note = $("file-stale-note"), btn = $("btn-reload-file");
@@ -7522,8 +7962,8 @@
     }
     try { fitToolbar(); } catch (_) {}
   }
-  function markFileStale(snap, silent) {
-    if (Date.now() < fileWatchIgnoreUntil) return;
+  function markFileStale(snap, silent, force) {
+    if (!force && (fileSaving || Date.now() < fileWatchIgnoreUntil)) return;
     const was = fileStale;
     fileStale = true;
     renderFileStale();
@@ -7537,21 +7977,31 @@
   }
   /** ポーリング保険。getFile が新鮮な環境向け。キャッシュ環境では Observer が本命。 */
   async function checkFileExternal(opts) {
-    const silent = opts && opts.silent;
-    if (!canWatchFile() || fileCheckBusy) return;
-    if (composing && !(opts && opts.force)) return;
-    if (document.hidden && !(opts && opts.force) && !silent) return;
-    if (Date.now() < fileWatchIgnoreUntil && !silent) return;
+    const silent = !!(opts && opts.silent);
+    const force = !!(opts && opts.force);
+    if (!canWatchFile() || fileSaving) return;
+    if (fileCheckBusy) {
+      if (!force) return;
+      for (let i = 0; i < 20 && fileCheckBusy; i++) await new Promise(r => setTimeout(r, 25));
+      if (!canWatchFile() || fileSaving || fileCheckBusy) return;
+    }
+    if (composing && !force) return;
+    if (document.hidden && !force && !silent) return;
+    if (Date.now() < fileWatchIgnoreUntil && !force) return;
+    const h = state.fileHandle;
+    const ver = fileStampVer;
     fileCheckBusy = true;
     try {
-      const snap = await snapshotHandle(state.fileHandle);
+      const snap = await snapshotHandle(h);
       if (!snap) return;
+      /* ★計測中に保存・ファイル切替が起きたら古い結果を捨てる（U-02 / C-32） */
+      if (fileSaving || h !== state.fileHandle || ver !== fileStampVer) return;
       if (!fileStamp) {
         fileStamp = snap;
         return;
       }
       if (snap.sig !== fileStamp.sig) {
-        markFileStale(snap, silent);
+        markFileStale(snap, silent, force);
       }
     } finally {
       fileCheckBusy = false;
@@ -7566,23 +8016,16 @@
     const doReload = async () => {
       try {
         ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
-        /* ★キャッシュ回避: 可能なら一度だけ readwrite で触れ直してから getFile。
-           失敗しても getFile 自体は試す。 */
-        try {
-          if (typeof state.fileHandle.createWritable === "function") {
-            /* keepExistingData + abort は環境によって reverse に効くことがあるが保証外。
-               ここでは getFile を複数回呼んで新鮮な blob を狙う。 */
-          }
-        } catch (_) {}
         let f = await state.fileHandle.getFile();
         let text = String(await f.text()).replace(/\r\n?/g, "\n");
         /* まだ stamp と同じで、かつ stale 表示中なら 1 フレーム置いて再読込 */
-        if (fileStale && fileStamp && textSig(text) === fileStamp.sig) {
+        if (fileStale && fileStamp && textSigFromRaw(text) === fileStamp.sig) {
           await new Promise(r => setTimeout(r, 50));
           f = await state.fileHandle.getFile();
           text = String(await f.text()).replace(/\r\n?/g, "\n");
         }
         const name = f.name || state.fileName || "無題.txt";
+        if (state.diffMode) hideDiffLineEd();
         markUndo({ text: docText(), name: state.fileName, handle: state.fileHandle,
                    origin: state.origin, dirty: state.dirty, fileSaved: state.fileSaved, prevTabId: null,
                    label: "最新の読み直し" });
@@ -7618,6 +8061,7 @@
 
   /** iOS: いまの fileName のまま共有シート（prompt なし・rev91）。 */
   async function saveShareDirect() {
+    if (state.diffMode) try { flushDiffLineToCache(); } catch (_) {}
     const text = withEol(docText());
     const name = sanitizeSaveName(state.fileName || "無題.txt", "無題.txt");
     if (name !== state.fileName) { state.fileName = name; updateHeader(); }
@@ -7635,15 +8079,28 @@
           types: [{ description: "テキスト", accept: { "text/plain": [".txt"] } }] };
         if (state.fileHandle) opts.startIn = state.fileHandle; else opts.startIn = "documents";
         const h = await window.showSaveFilePicker(opts);
-        const w = await h.createWritable();
-        await w.write(new Blob([text], { type: "text/plain;charset=utf-8" }));
-        await w.close();
+        const rawDoc = docText();
+        const saveBody = withEol(rawDoc);
+        fileSaving = true;
+        fileStampVer++;
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
+        try {
+          const w = await h.createWritable();
+          await w.write(new Blob([saveBody], { type: "text/plain;charset=utf-8" }));
+          await w.close();
+        } finally {
+          ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
+          fileSaving = false;
+        }
         state.fileHandle = h;
         state.fileName = h.name;
-        state.dirty = false; state.fileSaved = true; updateHeader();
-        ignoreOwnFileEvents(FILE_WATCH_IGNORE_MS);
-        stampFromText(docText(), h.name);
-        await armFileWatch();
+        state.dirty = false; state.fileSaved = true;
+        if (docText() !== rawDoc) state.dirty = true;
+        updateHeader();
+        stampFromText(rawDoc, h.name);
+        await armFileWatch({ skipImmediate: true });
         persistDraftHandle(h);
         toast("「" + h.name + "」に保存しました（次からは Ctrl+S で上書き保存できます）");
         return;
@@ -7915,9 +8372,11 @@
     ctx.translate(padL, MM_OUT_Y);
 
     const refEmpty = isL && refIsEmpty();
-    let text = isL ? (refEmpty || !t ? "" : t.text) : docText();
+    const realText = isL ? (refEmpty || !t ? "" : t.text) : docText();
+    let text = realText;
     const isDiffTab = isL && state.diffMode;
-    if (state.diffMode && state.diffView && state.diffView.n) {
+    const useDiffView = !!(state.diffMode && state.diffView && state.diffView.n);
+    if (useDiffView) {
       const dn = state.diffView.n;
       if (mmDiffDummy.n !== dn) mmDiffDummy = { n: dn, text: Array(dn).fill("x").join("\n") };
       text = mmDiffDummy.text;
@@ -8033,11 +8492,20 @@
           }
         }
       }
-      // 検索ヒット（差分表示中でも描く）
+      // 検索ヒット（差分表示中でも描く。★diff 中は実本文行→view 行へ写像・C-18）
       const hits = isL ? state.refHits : state.edHits;
       const cur = isL ? state.refIdx : state.edIdx;
+      const realStarts = (useDiffView && (hits.length || !isL)) ? lineStartTable(realText) : null;
+      const viewMap = useDiffView ? (isL ? baseToViewMap() : docToViewMap()) : null;
+      const mapOffToLine = off => {
+        if (!useDiffView) return lineOf(off);
+        if (!realStarts || !viewMap) return 0;
+        const rl = lineIndexFrom(realStarts, Math.max(0, Math.min(off | 0, realText.length)));
+        const vl = viewMap[rl];
+        return (vl != null && vl >= 0) ? vl : Math.min(n - 1, rl);
+      };
       hits.forEach((hit, i) => {
-        const y = (lineOf(hit.start) / n) * h;
+        const y = (mapOffToLine(hit.start) / n) * h;
         ctx.fillStyle = i === cur ? "#f57c00" : "#ffb300";
         // 右はキャレット帯を少し避ける（本文側＝左から）
         const hx = isL ? xMark0 : Math.max(xMark0, 7);
@@ -8047,7 +8515,7 @@
       // キャレット（常時表示・rev31）— 白縁の黒三角（本文側）。全幅線なし
       // 行数が増えてもサイズは固定。density・見出しに埋もれないよう縁取り必須
       if (!isL) {
-        const y = (lineOf(state.caret) / n) * h;
+        const y = (mapOffToLine(state.caret) / n) * h;
         // 本文側 inset 内に収める（ox=-1 の白縁が clip 外へ出ないよう基点を +1）
         const bx = IN_BODY + 1;
         const tri = (ox, oy) => {
@@ -8074,7 +8542,7 @@
     //        以前の padL/padR 分の隙間は「中の余白」で本文幅には効いていなかったが、
     //        見た目の空きを無くし、MM 列幅（--minimap-w: 24px）は本文へ回す。
     // 下限で伸ばすときは「真の表示範囲の中心」に枠の中心を合わせる（上端固定だとズレて見える）
-    if (!refEmpty && total > 0 && pane.scrollHeight - pane.clientHeight > 0) {
+    if ((!refEmpty || useDiffView) && total > 0 && pane.scrollHeight - pane.clientHeight > 0) {
       const vr = visibleLineRange(isL, lineOf, n);
       const a = Math.max(0, Math.min(n - 1, vr.top));
       const b = Math.max(a, Math.min(n - 1, vr.bot));
@@ -8123,12 +8591,15 @@
   /** root 内の文字オフセットに対応する (テキストノード, ノード内オフセット) */
   function nodeAtOffset(root, off) {
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let acc = 0, n;
+    let acc = 0, n, last = null;
     while ((n = w.nextNode())) {
       const len = n.nodeValue.length;
-      if (off <= acc + len) return { node: n, off: off - acc };
+      if (len > 0) last = n;
+      /* ★ノード境界ちょうどは次のテキストノード先頭を返す（折りたたみ Range 回避・C-44） */
+      if (off < acc + len) return { node: n, off: off - acc };
       acc += len;
     }
+    if (last && off === acc) return { node: last, off: last.nodeValue.length };
     return null;
   }
 
@@ -8153,8 +8624,8 @@
     const srcLen = isL ? ((activeTabObj() && activeTabObj().text) || "").length : docLen();
     /* maxWidth / fontSize も key に入れる。折り返しが変わっても scrollHeight が
        偶然一致する／未更新の瞬間があると、古い visible 範囲を再利用してしまう。 */
-    const lay = isL ? $("ref-inner") : ta();
-    const key = [Math.round(pane0.scrollTop), Math.round(headTop), pane0.clientHeight, pane0.scrollHeight, n, srcLen,
+    const lay = isL ? $("ref-inner") : (state.diffMode ? $("edit-diff-inner") : ta());
+    const key = [state.diffMode ? "d" : "n", Math.round(pane0.scrollTop), Math.round(headTop), pane0.clientHeight, pane0.scrollHeight, n, srcLen,
                  isL ? ((activeTabObj() && activeTabObj().id) || "-") : "e",
                  lay.style.maxWidth || "", lay.style.fontSize || ""].join("|");
     const memo = visRangeMemo[isL ? "left" : "right"];
@@ -8286,7 +8757,7 @@
       // クリックした位置の「行」をビューポート中央へ（青枠の中心 ≈ クリック点）。
       // 以前は行を画面上端に置いていたため、枠の上辺がクリック点に来て見えていた（rev53）。
       const src = isL
-        ? (state.diffMode && state.diffView ? "x".repeat(0) : ((activeTabObj() && activeTabObj().text) || ""))
+        ? (state.diffMode && state.diffView ? "" : ((activeTabObj() && activeTabObj().text) || ""))
         : docText();
       const nn = state.diffMode && state.diffView
         ? Math.max(1, state.diffView.n)
@@ -8305,6 +8776,8 @@
         const dstEls = isL ? diffLineElsR : diffLineEls;
         holdDiffSync();
         other.scrollTop = diffYForLine(diffLineAtY(pane.scrollTop, srcEls), dstEls);
+        diffSessionScrolled = true;
+        diffSessionReadOff = docOffsetAtDiffRightTop();
       }
       if (isL) rememberScroll();
       drawMinimap("left");
@@ -8328,6 +8801,7 @@
     const sp = $("splitter");
     let dragging = false;
     sp.addEventListener("pointerdown", e => {
+      if (e.button != null && e.button !== 0) return;
       dragging = true; sp.classList.add("dragging");
       try { sp.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
@@ -8345,6 +8819,7 @@
       if (!dragging) return;
       const r = $("main").getBoundingClientRect();
       const avail = r.width - MM * 2 - SPL;
+      if (!(avail > 0)) return;
       // マウス位置＝スプリッタの【中心】とみなす（半幅を引かないと中央で離しても右へ寄る）
       state.ratio = clampRatio((e.clientX - r.left - MM - SPL / 2) / avail);
       /* ドラッグ中は grid 幅だけ。overlay / MM / 幅上限は離してから 1 回（毎 move は重い） */
@@ -8380,6 +8855,7 @@
      toastAt があるときは中央ではなく、その要素の直下・右寄せ（iPad キーボードで中央が隠れる対策） */
   function toast(msg, ms) {
     const t = $("toast");
+    delete t.dataset.sel;      /* ★選択トーストと競合させない（C-40） */
     t.textContent = msg;
     clearTimeout(toastTimer);
     if (toastAt && toastAt.getBoundingClientRect) {
@@ -8419,8 +8895,7 @@
     clearTimeout(headerStatsTimer); headerStatsTimer = null;
     clearTimeout(saveTimer); saveTimer = null;
     cancelEdSearch();
-    clearTimeout(diffTimer); diffTimer = null;
-    clearTimeout(leftMmFollowTimer); leftMmFollowTimer = null;
+    diffTimer = null;
     clearTimeout(winFixTimer); winFixTimer = null;   /* ★変換中に窓を張り直さない（5.19） */
     clearTimeout(headIdleTimer); headIdleTimer = null;
     overlayWantFull = false;
@@ -8441,8 +8916,9 @@
     imeWatchdog = null;
     docInvalidate();
     scheduleImeFlush();
+    if ($("ed-q").value) scheduleEdSearch(true);   /* ★確定後の検索ハイライト追従（C-14） */
     scheduleWindowFix();          /* ★変換が終わってから窓を詰める（5.19） */
-    scheduleHeadRepaint();        /* ★変換確定後に **強調** の色を出す（5.19D） */
+    scheduleHeadRepaint();        /* ★変換確定後に **強調** の色を出す（5.19D / 5.19N） */
   });
   ["focus", "blur"].forEach(ev => ta().addEventListener(ev, updateEditEmpty));
   /* ［新規］直後の「薄くしない」を解除する。人が触った合図＝クリック・キー・フォーカスを外す。
@@ -8459,7 +8935,8 @@
     if (e.isComposing === true || e.keyCode === 229) return;      // IME 変換中は無視
     if (e.key.length !== 1 && !["Enter", "Backspace", "Delete"].includes(e.key)) return;
     const ae = document.activeElement;
-    if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable)) return;
+    if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.tagName === "BUTTON"
+        || ae.tagName === "A" || ae.tagName === "SELECT" || ae.isContentEditable)) return;
     const sel = window.getSelection();
     const node = sel && sel.anchorNode;
     if (!node || !$("ref-body").contains(node.nodeType === 1 ? node : node.parentNode)) return;
@@ -8556,7 +9033,10 @@
   $("ed-rep-one").addEventListener("click", replaceOne);
   $("ed-rep-all").addEventListener("click", replaceAll);
   $("btn-ruby").addEventListener("pointerdown", takeMarkSnap);
+  $("btn-ruby").addEventListener("pointercancel", () => { markSnap = null; });
+  window.addEventListener("pointerup", () => { if (markSnap) setTimeout(() => { markSnap = null; }, 0); });
   $("btn-ruby").addEventListener("click", wrapRuby);
+  $("ed-r").addEventListener("input", () => { allowEdRUndo = false; });
   $("ed-r").addEventListener("keydown", e => {
     if (e.key !== "Enter" || composingKey(e)) return;      // IME の変換確定を奪わない
     e.preventDefault();
@@ -8564,42 +9044,47 @@
   });
 
   const t0 = ta();
+  /* 関所（markedText）の武装／解除（5.15.3）と通常編集の単一入口（C-03 / C-13）。
+     ★右クリック「元に戻す」等の押し戻しは onEdit より【先に】判定し、押し戻したら
+       docInvalidate() して即 return する（後だと docCache が壊れた値で汚れる）。 */
   t0.addEventListener("input", e => {
-    /* isComposing が欠ける環境でも inputType で IME を拾う */
-    if (composing || e.isComposing || isImeInputType(e.inputType)) {
+    /* 変換進行中だけ composing=true にする。compositionend 直後の insertFromComposition は
+       composing=true へ再突入させず、既存の確定後予約（5.19N）を壊さない（C-13）。 */
+    if (composing || e.isComposing || isImeActiveInputType(e.inputType)) {
       if (!composing) {
         composing = true;
         cancelDeferredEditWork();
       }
       armImeWatchdog();
+      editedSinceMark = true;
       if (!state.dirty) {
         state.dirty = true;
         $("edit-dirty").textContent = " ●";
       }
       return;
     }
-    onEdit(false, e);
-    scheduleWindowFix();          /* ★打ち終わりに窓を詰める（5.19） */
-    scheduleHeadRepaint(e);       /* ★長文の削除は打ち止まり後に強調の色を更新（5.19M） */
-  });
-  /* 関所（markedText）の武装／解除（5.15.3）。
-     ・人が編集したら解除する（その編集を戻すのはブラウザの仕事）
-     ・ブラウザの undo で【差し替え直後の本文まで戻ってきたら】再武装する
-       ★再武装しないと、次の Ctrl+Z が value 代入で切れた古い履歴に届き、
-         消したはずの原稿が湧く。 */
-  t0.addEventListener("input", e => {
-    if (composing || e.isComposing || isImeInputType(e.inputType)) {
+    if (isImeCommitInputType(e.inputType)) {
       editedSinceMark = true;
+      docInvalidate();
+      if (!state.dirty) {
+        state.dirty = true;
+        $("edit-dirty").textContent = " ●";
+      }
+      if (!imeFlushTimer) {
+        scheduleImeFlush();
+        if ($("ed-q").value) scheduleEdSearch(true);
+        scheduleWindowFix();
+        scheduleHeadRepaint(e);
+      }
       return;
     }
     const it = e.inputType || "";
     if (it === "historyUndo" || it === "historyRedo") {
       /* ★キーボード以外の経路（右クリック → 元に戻す、ブラウザの編集メニュー）は
-         keydown を通らず undoStep() の関所をすり抜けるので、ここで検知して押し戻す。
-         素通しさせると value 代入より前の古い履歴が生きていて、まったく無関係な
-         過去のテキストが本文に湧く（自己診断で実証済み。構築仕様書 5.15.3）。 */
+         keydown を通らず undoStep() の関所をすり抜けるので、ここで検知して押し戻す。 */
       if (!editedSinceMark && markedText !== null && t0.value !== markedText) {
         t0.value = markedText;
+        docInvalidate();
         t0.setSelectionRange(0, 0);
         toast("この操作では戻せません（Ctrl+Z か ［↶］ を使ってください）");
         return;
@@ -8608,6 +9093,9 @@
     } else {
       editedSinceMark = true;
     }
+    onEdit(false, e);
+    scheduleWindowFix();          /* ★打ち終わりに窓を詰める（5.19） */
+    scheduleHeadRepaint(e);       /* ★打ち止まり後に強調・見出し帯を更新（5.19N） */
   });
   ["keyup", "click", "select", "focus", "blur"].forEach(ev => t0.addEventListener(ev, e => {
     /* 文字キーの keyup は input→onEdit が担う。ここで updateCaret＋右MM すると二重になる。 */
@@ -8694,6 +9182,7 @@
       }
       /* Shift 押下中は表示しない（keyup の Shift 離しで出す） */
       if (shiftDown) { hideSelToast(); return; }
+      clearTimeout(toastTimer); toastTimer = null;        // 直前の通常トーストタイマーで誤消去しない（C-40）
       const n = t.value.substring(s, e).replace(/\n/g, "").length;
       el.textContent = "選択部分：" + n.toLocaleString("ja-JP") + "文字";
       syncMirrorText();
@@ -8707,7 +9196,12 @@
       el.style.left = Math.round(left) + "px";
       el.style.top = Math.round(top) + "px";
     };
-    document.addEventListener("mouseup", () => { if (document.activeElement === t0) updateSelCount(); });
+    t0.addEventListener("blur", () => { hideSelToast(); shiftDown = false; });
+    window.addEventListener("blur", () => { shiftDown = false; });
+    document.addEventListener("mouseup", (ev) => {
+      if (ev && !ev.shiftKey) shiftDown = false;
+      if (document.activeElement === t0) updateSelCount();
+    });
     document.addEventListener("keydown", (ev) => {
       if (document.activeElement !== t0) return;
       if (ev.shiftKey) {
@@ -8730,35 +9224,36 @@
   $("ref-act").addEventListener("click", () => {
     const act = $("ref-act").dataset.act;
     if (act === "rebase") {
+      if (state.diffMode) {
+        commitDiffLine({ silent: true, noRebuild: true });
+        hideDiffLineEd();
+      }
       /* リベース時は「初期」タブが見えている（ボタンの表示条件=activeTab.kind===SYS.ORIGIN）。
          右ペインの表示先頭の文字オフセットをミラーで取り、初期タブの同じオフセットの y に
-         scrollTop を合わせる（文字オフセット基準。行番号比や scrollTop 直コピーではない）。
-         左右の折り返し高さが違っても「同じ文字位置」が先頭に来るので、
-         スプリッタで 50:50 からずれたときも表示が一致する。
-         （scrollTop を直接コピーする方式だと左の方が短いときに空の余白が見える） */
-      const rightOff = caretAtBodyTop();
+         scrollTop を合わせる（文字オフセット基準。行番号比や scrollTop 直コピーではない）。 */
+      const rightOff = state.diffMode ? docOffsetAtDiffRightTop() : caretAtBodyTop();
+      if (state.diffMode) pendingDiffAlignOff = rightOff;
       setOrigin(docText(), state.fileName);
       const o = state.tabs.find(x => x.kind === SYS.ORIGIN);
       if (o) o.scroll = 0;                  // 仮値（再描画後に文字オフセット基準で上書き）
-      /* setOrigin は「初期」タブが出ているときだけ runRefSearch() を通り、その中で
-         renderRef() と updateCount("ref") を済ませている。renderRef は #ref-inner の中身を
-         全部作り直すので、scrollTop は DOM 確定後に当てる必要がある（二重 rAF）。 */
-      if (!isSysActive(SYS.ORIGIN)) {
-        renderRef();
-      }
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        const top = leftTopForOffset(rightOff);
-        const rb = $("ref-body");
-        if (top !== null) {
-          const max = Math.max(0, rb.scrollHeight - rb.clientHeight);
-          rb.scrollTop = Math.max(0, Math.min(max, top));
-          if (o) o.scroll = rb.scrollTop;
-        } else {
-          rb.scrollTop = 0;
-          if (o) o.scroll = 0;
+      if (!state.diffMode) {
+        if (!isSysActive(SYS.ORIGIN)) {
+          renderRef();
         }
-        drawMinimap("left");
-      }));
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const top = leftTopForOffset(rightOff);
+          const rb = $("ref-body");
+          if (top !== null) {
+            const max = Math.max(0, rb.scrollHeight - rb.clientHeight);
+            rb.scrollTop = Math.max(0, Math.min(max, top));
+            if (o) o.scroll = rb.scrollTop;
+          } else {
+            rb.scrollTop = 0;
+            if (o) o.scroll = 0;
+          }
+          drawMinimap("left");
+        }));
+      }
       if (!isSysActive(SYS.ORIGIN)) updateCount("ref");
       toast("「初期」を右ペインの現在の内容に再設定しました");
     } else if (act === "toedit") {
@@ -8835,7 +9330,11 @@
     onFontChanged(true);
   });
   $("opt-width").addEventListener("input", () => onWidthChanged(false));
-  $("opt-width").addEventListener("change", () => onWidthChanged(true));
+  $("opt-width").addEventListener("change", () => {
+    const el = $("opt-width");
+    if (!+el.value) setNumValue(el, state.widthPref);
+    onWidthChanged(true);
+  });
   /* ---- 見出し設定ダイアログ ---- */
   (function () {
     const box = $("cfg-builtin");
@@ -8927,6 +9426,7 @@
     invalidateHeads();
     state.showHead = true;
     saveSettings();
+    visRangeMemo.left = visRangeMemo.right = null;
     renderRef(); refreshOverlay(); drawAll();
     closeHeadCfg();
     const t = activeTabObj();
@@ -8949,7 +9449,8 @@
   /* Ctrl+F の飛び先（5.11）。左は資料0件だと disabled で focus() が効かないので右へ回す（B-4） */
   function focusSearchBox() {
     const left = $("ref-q"), right = $("ed-q");
-    const target = document.activeElement === t0 ? right : (left.disabled ? right : left);
+    const inEdit = document.activeElement === t0 || (state.diffMode && document.activeElement === $("diff-line-ed"));
+    const target = inEdit ? right : (left.disabled ? right : left);
     target.focus();
   }
 
@@ -9047,14 +9548,20 @@
     if (e.key === "Escape") { disarm(); closeHeadCfg(); return; }
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) return;
+    /* ★モーダル表示中はアプリショートカットを貫通させない（C-43） */
+    if ($("overlay").classList.contains("show")
+        || $("overlay-open").classList.contains("show")
+        || $("overlay-head").classList.contains("show")) return;
     // CapsLock ON・Shift 併用では e.key が "S" になる。畳んでから比べる（A-1）
     const k = (e.key || "").toLowerCase();
     /* 見出し間ジャンプ（Cmd/Ctrl+↓ / Cmd/Ctrl+↑。Shift 併用でそこまで選択）。 */
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (k === "arrowdown" || k === "arrowup")) {
       const dirH = k === "arrowdown" ? 1 : -1;
       /* ★diff 中は navHead() が【必ず false】になる（textarea にフォーカスが無い）。
-         diff 専用の移動へ振り分ける（作者報告 2026-08-15）。 */
+         diff 専用の移動へ振り分ける（作者報告 2026-08-15）。ただし検索欄等では素通し（C-43）。 */
       if (state.diffMode) {
+        const ae = document.activeElement;
+        if (ae && ae !== $("diff-line-ed") && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
         if (navHeadDiff(dirH)) e.preventDefault();
         return;
       }
@@ -9068,8 +9575,14 @@
          （実測：打鍵前 123,157 → Ctrl+Z 後 123,160。打った 3 文字が確定されてしまう。
           blur の commit が setTimeout(0) で undo のあとに走るため。作者点検 2026-08-14）。
          その行の中の打鍵は、その textarea のブラウザ標準の undo に任せるのが素直。 */
-    if (k === "z" && !e.shiftKey) {
-      if (document.activeElement === $("diff-line-ed")) return;
+    const isForeignUndoFocus = () => {
+      const ae = document.activeElement;
+      if (ae === $("ed-r") && allowEdRUndo) return false;
+      return !!(ae && ae !== ta() && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable));
+    };
+    if (k === "z" && !e.shiftKey && !e.altKey) {
+      if (isForeignUndoFocus()) return;
+      allowEdRUndo = false;
       if (undoStep()) e.preventDefault();
       return;
     }
@@ -9082,7 +9595,7 @@
       selectAllDoc();
       return;
     }
-    if (k === "s") {
+    if (k === "s" && !e.altKey) {
       e.preventDefault();
       /* iOS: Ctrl+S＝共有直行。Shift はメニューを開いて名前欄へ（prompt 禁止）。
          Mac Safari: Cmd+S＝いまの名前で download（prompt なし）。Cmd+Shift+S＝名前を付けて。 */
@@ -9096,8 +9609,8 @@
       }
       e.shiftKey ? saveAsTxt() : saveOverwrite();
     }
-    else if (k === "f") { e.preventDefault(); focusSearchBox(); }
-    else if (k === "h") { e.preventDefault(); toggleReplace(true); }
+    else if (k === "f" && !e.shiftKey && !e.altKey) { e.preventDefault(); focusSearchBox(); }
+    else if (k === "h" && !e.shiftKey && !e.altKey) { e.preventDefault(); toggleReplace(true); }
   });
 
   /* ---- 元に戻す（5.15.4）----
@@ -9116,15 +9629,31 @@
       try { commitDiffLine({ silent: true, sync: true }); } catch (_) {}
     }
     const t = ta();
-    t.focus();
     toastAt = $("btn-undo");
     try {
       if (undoStep()) return;      // ［新規］／読み込みは履歴に載せていないので自前で戻す（5.15.3）
       const before = t.value;
+      /* ★diff ON 中は #edit-area が visibility:hidden でフォーカスが移らず execCommand("undo") が
+         空振りする（C-12）。一瞬だけ可視にしてブラウザ標準 undo を通す。 */
+      const prevVis = state.diffMode ? t.style.visibility : null;
+      if (state.diffMode) t.style.visibility = "visible";
+      try {
+        t.focus({ preventScroll: true });
+      } catch (_) {
+        try { t.focus(); } catch (__) {}
+      }
       try { document.execCommand("undo"); } catch (_) {}
+      if (state.diffMode) {
+        t.style.visibility = prevVis;
+        try { t.blur(); } catch (_) {}
+      }
       // execCommand の戻り値は当てにならない（false でも戻っていることがある）ので本文で見る
       if (t.value === before) toast("これ以上戻せません");
-      else toast("編集を1手戻しました");   // ボタン経路だけ一言（Ctrl+Z は出さない）
+      else {
+        docInvalidate();
+        if (state.diffMode) rebuildDiffView();
+        toast("編集を1手戻しました");   // ボタン経路だけ一言（Ctrl+Z は出さない）
+      }
     } finally {
       toastAt = null;
     }
@@ -9144,12 +9673,19 @@
      ★applyRatio() の後に reflowWidth()（grid 書き換え直後は clientWidth が古い。5.1B）。 */
   const relayoutPanes = () => {
     applyRatio(); reflowWidth();
+    /* ★幅クランプ領域（mx=16 / mx=120）で reflowWidth が早期 return しても
+       折り返し・offsetLeft が変わりうるため、ミラー無効化・headTop 再計測・帯再描画を強制（C-41） */
+    invalidateMirrorStyle();
+    headTopStale = true;
+    overlayForceHeavy = true;
+    placeDiffBtn();
     if (state.diffMode) {
       syncDiffWrap();
-      requestAnimationFrame(() => { equalizeDiffRows(); drawMinimap("left"); });
+      requestAnimationFrame(() => { equalizeDiffRows(); drawMinimap("left"); drawMinimap("right"); });
+      refreshOverlay();
+    } else {
+      refreshOverlay(); drawMinimap("left");
     }
-    placeDiffBtn();
-    refreshOverlay(); drawMinimap("left");
   };
   function fitToolbar() {
     const tb = $("toolbar");
@@ -9202,8 +9738,8 @@
   function hasLiveManuscript() {
     if (state.fileHandle) return true;
     if (state.fileName && state.fileName !== "無題.txt") return true;
-    if (state.fileSaved) return true;
     const tx = docText();
+    if (state.fileSaved && tx && tx.length) return true;
     return !!(tx && tx.length);
   }
   function addLaunchRefTab(item, activate) {
@@ -9319,7 +9855,14 @@
     }
     try { $("overlay").classList.remove("show"); } catch (_) {}
     const items = r.items;
-    const go = () => applyLaunchItems(items);
+    const blockedCount = r.blocked.length;
+    const go = () => {
+      const ok = applyLaunchItems(items);
+      if (blockedCount > 0) {
+        toast("一部（" + blockedCount + "件）のファイルを読み込めませんでした。ウィンドウへドロップして開けます", 7000);
+      }
+      return ok;
+    };
     /* すでに原稿があるときは右を触らず左タブへ足すので確認しない。
        空の無題が dirty のときだけ、従来どおり差し替え確認。 */
     if (state.dirty && !hasLiveManuscript()) {
@@ -9357,8 +9900,8 @@
   (async () => {
     let launched = false;
     try { launched = await waitLaunch; } catch (_) { launched = false; }
-    // ファイル起動で原稿を渡されたときは下書き復元を出さない
-    if (launched) return;
+    // ファイル起動や 600ms 待ち中の編集開始後は下書き復元を出さない（C-35）
+    if (launched || hasLiveManuscript() || state.dirty) return;
     try {
       const raw = localStorage.getItem(LS_DRAFT);
       if (raw) {
@@ -9368,55 +9911,95 @@
             d.text.length.toLocaleString() + "文字）が残っています。復元しますか？";
           $("overlay").classList.add("show");
           $("btn-restore").focus();          // 大きい側＝既定の選択肢としてフォーカスも置く
+          let restoreHandling = false;
           $("btn-restore").onclick = () => {
+            if (restoreHandling) return;
+            restoreHandling = true;
+            $("btn-restore").disabled = true;
+            $("btn-discard").disabled = true;
             /* handle 復元は非同期。本文は先に戻し、ハンドルが取れたら上書き先を付け直す（5.8D） */
             (async () => {
-              setWholeDoc(d.text); state.fileName = d.name || "無題.txt"; state.dirty = false;
-              /* ★復元した下書きの本文は【まだファイルへ書いていない】ことがある。
-                 fileSaved は false のまま（入れ替えで黙って捨てない・5.22D）。
-                 ★fileHandle は捨てない。IDB に残してあれば同じファイルへ Ctrl+S できる。
-                   旧実装は常に null にしており、復元→保存が別名扱いになっていた。 */
-              state.fileSaved = false;
-              state.fileHandle = null;
               try {
-                const rec = await loadDraftHandle();
-                const h = fileHandleFromDraft(rec, d.handleGen, d.name);
-                if (h && typeof h.getFile === "function") {
-                  /* ★Mac Chrome: リロード後の IDB handle は permission が prompt に戻る。
-                     getFile が NotAllowedError でもハンドルは残す（捨てると Cmd+S が download 連発）。
-                     復元ボタンはユーザー操作なので、ここで requestPermission できる。 */
-                  state.fileHandle = h;
-                  if (h.name) state.fileName = h.name;
-                  try {
-                    const opt = { mode: "readwrite" };
-                    if (typeof h.queryPermission === "function") {
-                      const q = await h.queryPermission(opt);
-                      if (q !== "granted" && typeof h.requestPermission === "function") {
-                        await h.requestPermission(opt);
+                setWholeDoc(d.text); state.fileName = d.name || "無題.txt"; state.dirty = false;
+                /* ★復元した下書きの本文は【まだファイルへ書いていない】ことがある。
+                   fileSaved は false のまま（入れ替えで黙って捨てない・5.22D）。
+                   ★fileHandle は捨てない。IDB に残してあれば同じファイルへ Ctrl+S できる。
+                     旧実装は常に null にしており、復元→保存が別名扱いになっていた。 */
+                state.fileSaved = false;
+                state.fileHandle = null;
+                let permOk = false;
+                try {
+                  const rec = await loadDraftHandle();
+                  const h = fileHandleFromDraft(rec, d.handleGen, d.name);
+                  if (h && typeof h.getFile === "function") {
+                    /* ★Mac Chrome: リロード後の IDB handle は permission が prompt に戻る。
+                       getFile が NotAllowedError でもハンドルは残す（捨てると Cmd+S が download 連発）。
+                       復元ボタンはユーザー操作なので、ここで requestPermission できる。 */
+                    state.fileHandle = h;
+                    if (h.name) state.fileName = h.name;
+                    try {
+                      const opt = { mode: "readwrite" };
+                      let st = "granted";
+                      if (typeof h.queryPermission === "function") {
+                        st = await h.queryPermission(opt);
+                        if (st !== "granted" && typeof h.requestPermission === "function") {
+                          st = await h.requestPermission(opt);
+                        }
+                      } else if (typeof h.requestPermission === "function") {
+                        st = await h.requestPermission(opt);
                       }
-                    } else if (typeof h.requestPermission === "function") {
-                      await h.requestPermission(opt);
-                    }
-                    await h.getFile();
-                  } catch (_) { /* handle は残す。Cmd+S の ensureWritable が再試行する */ }
+                      if (st === "granted") {
+                        await h.getFile();
+                        permOk = true;
+                      }
+                    } catch (_) { /* handle は残す。Cmd+S の ensureWritable が再試行する */ }
+                  }
+                } catch (_) { state.fileHandle = null; }
+                ta().setSelectionRange(0, 0); rScroll().scrollTop = 0; state.caret = 0;   // 先頭から読む
+                // 基準も一緒に戻す。origin が無い古い下書きは、復元した内容を基準にする（5.13.1B）
+                const o = d.origin && typeof d.origin.text === "string" ? d.origin : null;
+                setOrigin(o ? o.text : d.text, (o && o.name) || state.fileName);
+                $("overlay").classList.remove("show");
+                updateHeader(); runEdSearch(); refreshOverlay(); drawAll();
+                if (state.fileHandle) {
+                  /* ★下書き保存後に外部更新されていた場合を見逃さない（C-35）。
+                     ディスク内容が復元本文・開いた時点の基準のどちらとも異なれば外部更新警告を出す。 */
+                  const snap = await snapshotHandle(state.fileHandle);
+                  const knownSigs = [textSigFromRaw(d.text)];
+                  if (o && typeof o.text === "string") knownSigs.push(textSigFromRaw(o.text));
+                  if (snap && !knownSigs.includes(snap.sig)) {
+                    stampFromText(o ? o.text : d.text, state.fileName);
+                    await armFileWatch({ skipImmediate: true });
+                    markFileStale(snap, false, true);
+                  } else if (snap) {
+                    fileStampVer++;
+                    fileStamp = snap;
+                    fileStale = false;
+                    renderFileStale();
+                    await armFileWatch({ skipImmediate: true });
+                  } else {
+                    stampFromText(o ? o.text : d.text, state.fileName);
+                    await armFileWatch({ skipImmediate: true });
+                  }
+                  if (!fileStale) {
+                    toast(permOk
+                      ? ("下書きを復元しました（「" + state.fileName + "」へ上書き保存できます）")
+                      : ("下書きを復元しました（「" + state.fileName + "」へ保存するときに許可を求めます）"), 5000);
+                  }
+                } else {
+                  clearFileWatch();
+                  toast("下書きを復元しました（保存先は未設定。［ファイル保存］で場所を選んでください）", 5000);
                 }
-              } catch (_) { state.fileHandle = null; }
-              ta().setSelectionRange(0, 0); rScroll().scrollTop = 0; state.caret = 0;   // 先頭から読む
-              // 基準も一緒に戻す。origin が無い古い下書きは、復元した内容を基準にする（5.13.1B）
-              const o = d.origin && typeof d.origin.text === "string" ? d.origin : null;
-              setOrigin(o ? o.text : d.text, (o && o.name) || state.fileName);
-              $("overlay").classList.remove("show");
-              updateHeader(); runEdSearch(); refreshOverlay(); drawAll();
-              if (state.fileHandle) {
-                await rememberFileStamp(state.fileHandle);
-                toast("下書きを復元しました（「" + state.fileName + "」へ上書き保存できます）", 5000);
-              } else {
-                clearFileWatch();
-                toast("下書きを復元しました（保存先は未設定。［ファイル保存］で場所を選んでください）", 5000);
+              } finally {
+                restoreHandling = false;
+                $("btn-restore").disabled = false;
+                $("btn-discard").disabled = false;
               }
             })();
           };
           $("btn-discard").onclick = () => {
+            if (restoreHandling) return;
+            restoreHandling = true;
             localStorage.removeItem(LS_DRAFT);
             persistDraftHandle(null);
             $("overlay").classList.remove("show");
