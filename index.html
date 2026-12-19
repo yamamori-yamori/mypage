@@ -265,6 +265,11 @@
   .app-head {
     display: grid; grid-template-columns: 64px 1fr auto; gap: 1rem; align-items: center;
   }
+  .app-linked { position: relative; }
+  .app-linked:hover { border-color: #b9a888; }
+  .app-linked .app-actions .btn::after {
+    content: ""; position: absolute; inset: 0;
+  }
   .app-actions {
     display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; justify-content: flex-end;
   }
@@ -1019,7 +1024,7 @@
           <span class="game-1024-stone">16</span>
         </div>
       </a>
-      <div class="app">
+      <div class="app app-linked">
         <div class="app-head">
           <div class="app-icon app-icon-img">
             <img src="https://yamamori-yamori.github.io/sudoku/icons/icon.svg"
@@ -1031,11 +1036,11 @@
           </div>
           <div class="app-actions">
             <a class="btn" href="https://yamamori-yamori.github.io/sudoku/"
-               target="_blank" rel="noopener noreferrer">WEB版</a>
+               target="_blank" rel="noopener noreferrer">ブラウザゲーム</a>
           </div>
         </div>
       </div>
-      <div class="app">
+      <div class="app app-linked">
         <div class="app-head">
           <div class="app-icon app-icon-img">
             <img src="https://muse-games.yamamoriyamori.workers.dev/og.jpg"
