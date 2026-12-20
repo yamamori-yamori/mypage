@@ -1179,7 +1179,9 @@
             <a href="https://x.com/yamamori_yamori" target="_blank" rel="noopener noreferrer">@yamamori_yamori</a>
           </div>
           <div class="x-feed-list" data-x-user="yamamori_yamori" data-x-limit="5">
+            <!--xfeed:yamamori_yamori:start-->
             <p class="x-feed-status">読み込み中…</p>
+            <!--xfeed:yamamori_yamori:end-->
           </div>
         </div>
       </div>
@@ -1199,13 +1201,34 @@
             <a href="https://x.com/loliloli_kenji" target="_blank" rel="noopener noreferrer">@loliloli_kenji</a>
           </div>
           <div class="x-feed-list" data-x-user="loliloli_kenji" data-x-limit="5">
+            <!--xfeed:loliloli_kenji:start-->
             <p class="x-feed-status">読み込み中…</p>
+            <!--xfeed:loliloli_kenji:end-->
           </div>
         </div>
       </div>
     </div>
+      <div class="links-block" style="margin-top:1rem;">
+        <h3>やみゅーず</h3>
+        <p class="sub">ミューズのあそび場の管理ミューズ · 広報</p>
+        <div class="link-rows">
+          <a href="https://note.com/yammuse" target="_blank" rel="noopener noreferrer"><span class="link-label">note やみゅーず</span><span class="link-go">→</span></a>
+          <a href="https://muse-games.yamamoriyamori.workers.dev/" target="_blank" rel="noopener noreferrer"><span class="link-label">ミューズのあそび場</span><span class="link-go">→</span></a>
+        </div>
+        <div class="x-feed" aria-label="やみゅーずの最近の投稿">
+          <div class="x-feed-head">
+            <span class="x-feed-label">RECENT ON X</span>
+            <a href="https://x.com/yammuse" target="_blank" rel="noopener noreferrer">@yammuse</a>
+          </div>
+          <div class="x-feed-list" data-x-user="yammuse" data-x-limit="5">
+            <!--xfeed:yammuse:start-->
+            <p class="x-feed-status">読み込み中…</p>
+            <!--xfeed:yammuse:end-->
+          </div>
+        </div>
+      </div>
     <p class="x-feed-note">
-      ※ 最近の投稿は X 公式ウィジェットではなく、公開ページから取得して自前表示しています（公式埋め込みは現状ほぼ表示されないため）。取得元の制限で失敗することがあり、その場合は上の X リンクからアカウントを開いてください。
+      ※ 最近の投稿は、管理ミューズが定期的に取得して表示しています。少し古い表示になることがあります。最新は上の X リンクからアカウントを開いてください。
     </p>
   </section>
 </main>
@@ -1543,7 +1566,7 @@
       console.warn("[x-feed]", user, err);
     }
   }
-  document.querySelectorAll("[data-x-user]").forEach(loadFeed);
+  document.querySelectorAll("[data-x-user]").forEach(function (el) { if (!el.querySelector(".x-tweet")) loadFeed(el); });
 })();
 </script>
 <script>
